@@ -3,14 +3,24 @@ import { writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { Sidecar, resolvePaths } from './sidecar';
 import { PubChemClient } from './pubchem';
+import { FormulaSearch } from './pubchem-formula';
 import { Prefs } from './prefs';
+import { Library } from './library';
 import {
   type Result,
   type StructureInput,
   type Analysis,
+  type BondAngles,
   type Conformer,
   type ComputedDescriptors,
+  type FormulaResults,
   type Identity,
+  type LibraryEntry,
+  type Predictions,
+  type SavedMolecule,
+  type StereoInfo,
+  type StoredGraph,
+  type VseprShapes,
   ok,
   err,
 } from '../src/shared/protocol';
@@ -18,10 +28,18 @@ import {
 let mainWindow: BrowserWindow | null = null;
 let sidecar: Sidecar | null = null;
 let pubchem: PubChemClient | null = null;
+let formulaSearch: FormulaSearch | null = null;
 let prefs: Prefs | null = null;
+let library: Library | null = null;
 
 const STRUCTURE_INPUT_MAX_MOLBLOCK = 512 * 1024; // 512 KB
 const STRUCTURE_INPUT_MAX_SMILES = 4096; // 4 KB
+/**
+ * Upper bound on how many formula hits the renderer may ask for. The PRD's own
+ * argument applies: a formula's isomer space can be enormous, so the answer is
+ * always a disclosed sample rather than an unbounded list.
+ */
+const MAX_FORMULA_CAP = 100;
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -300,6 +318,63 @@ function setupIPC(): void {
   );
 
   ipcMain.handle(
+    'chem:angles',
+    async (_event: IpcMainInvokeEvent, input: unknown): Promise<Result<BondAngles>> => {
+      if (!sidecar) return err('Chemistry engine not initialized');
+
+      const validated = validateStructureInput(input);
+      if (!validated.ok) return validated;
+
+      return sidecar.request<BondAngles>('angles', validated.value as Record<string, unknown>);
+    },
+  );
+
+  ipcMain.handle(
+    'chem:vsepr',
+    async (_event: IpcMainInvokeEvent, input: unknown): Promise<Result<VseprShapes>> => {
+      if (!sidecar) return err('Chemistry engine not initialized');
+
+      const validated = validateStructureInput(input);
+      if (!validated.ok) return validated;
+
+      return sidecar.request<VseprShapes>('vsepr', validated.value as Record<string, unknown>);
+    },
+  );
+
+  ipcMain.handle(
+    'chem:stereo',
+    async (_event: IpcMainInvokeEvent, input: unknown): Promise<Result<StereoInfo>> => {
+      if (!sidecar) return err('Chemistry engine not initialized');
+
+      const validated = validateStructureInput(input);
+      if (!validated.ok) return validated;
+
+      // `compareTo` rides alongside the structure and is validated separately,
+      // because the structure validator deliberately knows nothing about it.
+      const payload: Record<string, unknown> = { ...validated.value };
+      const compareTo = (input as { compareTo?: unknown }).compareTo;
+      if (compareTo !== undefined) {
+        if (typeof compareTo !== 'string') return err('compareTo must be a SMILES string');
+        payload.compareTo = compareTo;
+      }
+
+      return sidecar.request<StereoInfo>('stereo', payload);
+    },
+  );
+
+  ipcMain.handle(
+    'chem:predict',
+    async (_event: IpcMainInvokeEvent, input: unknown): Promise<Result<Predictions>> => {
+      if (!sidecar) return err('Chemistry engine not initialized');
+
+      const validated = validateStructureInput(input);
+      if (!validated.ok) return validated;
+
+      return sidecar.request<Predictions>('predict', validated.value as Record<string, unknown>);
+    },
+  );
+
+  ipcMain.handle(
     'identify',
     async (_event: IpcMainInvokeEvent, smiles: unknown): Promise<Result<Identity | null>> => {
       if (!pubchem) return err('PubChem client not initialized');
@@ -309,6 +384,59 @@ function setupIPC(): void {
       }
 
       return pubchem.identify(smiles);
+    },
+  );
+
+  ipcMain.handle(
+    'searchFormula',
+    async (
+      _event: IpcMainInvokeEvent,
+      formula: unknown,
+      cap: unknown,
+    ): Promise<Result<FormulaResults>> => {
+      if (!formulaSearch) return err('Formula search not initialized');
+
+      if (typeof formula !== 'string') return err('Formula must be a string');
+      if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > MAX_FORMULA_CAP) {
+        return err(`Cap must be a whole number between 1 and ${MAX_FORMULA_CAP}`);
+      }
+
+      return formulaSearch.search(formula, cap);
+    },
+  );
+
+  ipcMain.handle('library:list', async (): Promise<Result<readonly LibraryEntry[]>> => {
+    if (!library) return err('Library not initialized');
+    return library.list();
+  });
+
+  ipcMain.handle(
+    'library:save',
+    async (_event: IpcMainInvokeEvent, name: unknown, graph: unknown): Promise<Result<void>> => {
+      if (!library) return err('Library not initialized');
+      if (typeof name !== 'string') return err('Name must be a string');
+      if (graph === null || typeof graph !== 'object') return err('Graph must be an object');
+      // The library validates the graph's contents itself; a save file is
+      // untrusted input the moment it reaches disk.
+      return library.save(name, graph as StoredGraph);
+    },
+  );
+
+  ipcMain.handle(
+    'library:load',
+    async (_event: IpcMainInvokeEvent, name: unknown): Promise<Result<SavedMolecule>> => {
+      if (!library) return err('Library not initialized');
+      if (typeof name !== 'string') return err('Name must be a string');
+      return library.load(name);
+    },
+  );
+
+  ipcMain.handle(
+    'library:remove',
+    async (_event: IpcMainInvokeEvent, name: unknown): Promise<Result<void>> => {
+      if (!library) return err('Library not initialized');
+      if (typeof name !== 'string') return err('Name must be a string');
+      return library.remove(name);
     },
   );
 
@@ -349,9 +477,11 @@ async function initializeSidecar(): Promise<void> {
 
 async function initializeServices(): Promise<void> {
   pubchem = new PubChemClient();
+  formulaSearch = new FormulaSearch();
 
   const userDataDir = app.getPath('userData');
   prefs = new Prefs(userDataDir);
+  library = new Library(userDataDir);
 
   await initializeSidecar();
 }

@@ -1,315 +1,206 @@
 /**
- * Molecular formula parser with Hill notation canonical output.
+ * Chemical formula parser.
  *
- * Accepts ASCII formulas (C6H12O6), Unicode subscripts (C₆H₁₂O₆), and
- * parenthesized groups Ca(OH)2. Validates every element symbol against
- * the periodic table and produces stable canonical strings for caching.
+ * The formula field is the only free-text entry point in the app, so it is also
+ * the only place a typo can travel: an unvalidated formula becomes a network
+ * query, a cache key, and eventually a list of compounds the user believes is
+ * an answer. Every rejection here names what is wrong, because a silent
+ * misparse is worse than a refusal.
  *
- * Design notes:
- * - No Math.random() or Date.now(); deterministic for testing
- * - Element validation at parse time; unknown symbols rejected immediately
- * - Canonical form is Hill notation: C first, H second, then alphabetic
- * - Counts of 1 are omitted in canonical form
+ * Accepts ASCII counts (`C6H12O6`), Unicode subscripts (`C₆H₁₂O₆`), nested
+ * groups (`Ca(OH)2`, `K3[Fe(CN)6]`), and a trailing ionic charge, which is
+ * recognized so it can be discarded — a charge is not part of the atom count.
+ *
+ * The canonical output is Hill notation, which doubles as the search cache key
+ * and so must be stable for every spelling of the same formula.
  */
 
-import type { Result } from '../shared/protocol';
-import { err, ok } from '../shared/protocol';
 import { elementBySymbol } from '../builder/elements';
+import { err, ok, type Result } from '../shared/protocol';
 
 export interface ParsedFormula {
+  /** Element symbol to atom count. */
   readonly counts: ReadonlyMap<string, number>;
+  /** Hill notation: C, then H, then the rest alphabetically. */
   readonly canonical: string;
 }
 
-/** Maximum allowed count for a single element. */
+/**
+ * A ceiling on any single element's count, matching the 999-atom limit the
+ * V2000 MOL block format already imposes in `toMolBlock`. A formula the builder
+ * could never represent is not a formula this app should search for.
+ */
 const MAX_COUNT = 999;
 
-/**
- * Parse a molecular formula string and return canonical Hill notation.
- *
- * @param input The formula string (e.g., "C6H12O6", "Ca(OH)2", "H₂O")
- * @returns A Result containing the parsed counts and canonical string
- */
+const SUBSCRIPTS: Record<string, string> = {
+  '₀': '0',
+  '₁': '1',
+  '₂': '2',
+  '₃': '3',
+  '₄': '4',
+  '₅': '5',
+  '₆': '6',
+  '₇': '7',
+  '₈': '8',
+  '₉': '9',
+};
+
+const OPENERS: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+const CLOSERS = new Set([')', ']', '}']);
+
 export function parseFormula(input: string): Result<ParsedFormula> {
-  const trimmed = input.trim();
+  if (typeof input !== 'string') return err('Formula must be text.');
 
-  // Reject empty or whitespace-only input.
-  if (trimmed.length === 0) {
-    return err('Formula cannot be empty');
-  }
+  const normalized = normalize(input);
+  if (normalized.length === 0) return err('Formula is empty. Enter something like C6H12O6.');
 
-  // Parse the formula into element counts.
-  const parseResult = parseFormulaTokens(trimmed);
-  if (!parseResult.ok) {
-    return parseResult as Result<never>;
-  }
-
-  const counts = parseResult.value;
-
-  // Validate that all counts are positive.
-  const countArray = Array.from(counts);
-  for (const [element, count] of countArray) {
-    if (count <= 0) {
-      return err(`Element ${element} has invalid count: ${count}`);
-    }
-  }
-
-  // Build canonical Hill notation.
-  const canonical = buildCanonical(counts);
-
-  return ok({
-    counts,
-    canonical,
-  });
-}
-
-/**
- * Parse formula tokens into a map of element -> count.
- * Handles ASCII, Unicode subscripts, and parenthesized groups.
- */
-function parseFormulaTokens(inputStr: string): Result<ReadonlyMap<string, number>> {
   const counts = new Map<string, number>();
-  let i = 0;
+  // Each stack frame is one unclosed group, holding what has accumulated inside
+  // it so the closing bracket's multiplier can be applied to the whole frame.
+  const stack: Map<string, number>[] = [counts];
+  const openers: string[] = [];
+  let index = 0;
 
-  function peekChar(): string | undefined {
-    return inputStr[i];
-  }
+  while (index < normalized.length) {
+    const char = normalized[index] as string;
 
-  function consumeChar(): string {
-    return inputStr[i++] ?? '';
-  }
-
-  function parseCount(): string {
-    let countStr = '';
-
-    while (i < inputStr.length) {
-      const ch = peekChar();
-
-      if (ch && /^[0-9]$/.test(ch)) {
-        countStr += consumeChar();
-        continue;
-      }
-
-      if (ch && isUnicodeSubscript(ch)) {
-        countStr += unicodeSubscriptToDigit(ch);
-        consumeChar();
-        continue;
-      }
-
-      break;
-    }
-
-    return countStr;
-  }
-
-  function parseElement(): Result<{ symbol: string; count: number }> {
-    let symbol = '';
-    symbol += consumeChar();
-
-    while (i < inputStr.length && /^[a-z]$/.test(peekChar() ?? '')) {
-      symbol += consumeChar();
-    }
-
-    if (!elementBySymbol(symbol)) {
-      return err(`Unknown element symbol: ${symbol}`);
-    }
-
-    const countStr = parseCount();
-    const count = countStr === '' ? 1 : parseInt(countStr, 10);
-
-    if (isNaN(count)) {
-      return err(`Element ${symbol} has invalid count: ${countStr}`);
-    }
-
-    if (count <= 0) {
-      return err(`Element ${symbol} has invalid count: ${count}`);
-    }
-
-    if (count > MAX_COUNT) {
-      return err(
-        `Element ${symbol} count ${count} exceeds maximum ${MAX_COUNT}`
-      );
-    }
-
-    return ok({ symbol, count });
-  }
-
-  function addGroupToMap(
-    destMap: Map<string, number>,
-    srcMap: Map<string, number>,
-    multiplier: number
-  ): void {
-    srcMap.forEach((count, element) => {
-      const existing = destMap.get(element) ?? 0;
-      destMap.set(element, existing + count * multiplier);
-    });
-  }
-
-  function parseGroupContent(): Result<Map<string, number>> {
-    const groupCounts = new Map<string, number>();
-
-    while (i < inputStr.length) {
-      const ch = peekChar();
-
-      if (ch === ')' || ch === ']') {
-        return ok(groupCounts);
-      }
-
-      if (ch === '(' || ch === '[') {
-        consumeChar();
-        const groupResult = parseGroupContent();
-        if (!groupResult.ok) {
-          return groupResult as Result<never>;
-        }
-
-        if (i >= inputStr.length) {
-          return err('Unbalanced opening parenthesis');
-        }
-        const closingBracket = peekChar();
-        if ((ch === '(' && closingBracket !== ')') ||
-            (ch === '[' && closingBracket !== ']')) {
-          return err('Mismatched brackets');
-        }
-        consumeChar();
-
-        const countStr = parseCount();
-        const multiplier = countStr === '' ? 1 : parseInt(countStr, 10);
-        if (isNaN(multiplier) || multiplier <= 0 || multiplier > MAX_COUNT) {
-          return err(
-            `Group multiplier is invalid: ${countStr || '1'}`
-          );
-        }
-
-        addGroupToMap(groupCounts, groupResult.value, multiplier);
-        continue;
-      }
-
-      if (ch && /^[A-Z]$/.test(ch)) {
-        const symResult = parseElement();
-        if (!symResult.ok) {
-          return symResult as Result<never>;
-        }
-        const { symbol, count } = symResult.value;
-
-        if (count > MAX_COUNT) {
-          return err(
-            `Element ${symbol} count ${count} exceeds maximum ${MAX_COUNT}`
-          );
-        }
-
-        const existing = groupCounts.get(symbol) ?? 0;
-        groupCounts.set(symbol, existing + count);
-        continue;
-      }
-
-      return err(`Unexpected character: ${ch}`);
-    }
-
-    return err('Unbalanced opening parenthesis');
-  }
-
-  while (i < inputStr.length) {
-    const ch = peekChar();
-
-    if (ch === ')' || ch === ']') {
-      return err(`Unexpected closing bracket: ${ch}`);
-    }
-
-    if (ch === '(' || ch === '[') {
-      consumeChar();
-      const groupResult = parseGroupContent();
-      if (!groupResult.ok) {
-        return groupResult as Result<never>;
-      }
-
-      if (i >= inputStr.length) {
-        return err('Unbalanced opening parenthesis');
-      }
-      const closingBracket = peekChar();
-      if ((ch === '(' && closingBracket !== ')') ||
-          (ch === '[' && closingBracket !== ']')) {
-        return err('Mismatched brackets');
-      }
-      consumeChar();
-
-      const countStr = parseCount();
-      const multiplier = countStr === '' ? 1 : parseInt(countStr, 10);
-      if (isNaN(multiplier) || multiplier <= 0 || multiplier > MAX_COUNT) {
-        return err(
-          `Group multiplier is invalid: ${countStr || '1'}`
-        );
-      }
-
-      addGroupToMap(counts, groupResult.value, multiplier);
+    if (char in OPENERS) {
+      openers.push(char);
+      stack.push(new Map());
+      index += 1;
       continue;
     }
 
-    if (ch && /^[A-Z]$/.test(ch)) {
-      const symResult = parseElement();
-      if (!symResult.ok) {
-        return symResult as Result<never>;
+    if (CLOSERS.has(char)) {
+      const opener = openers.pop();
+      if (opener === undefined || OPENERS[opener] !== char) {
+        return err(`Unexpected "${char}" — the brackets are unbalanced.`);
       }
-      const { symbol, count } = symResult.value;
+      const group = stack.pop();
+      const parent = stack[stack.length - 1];
+      if (!group || !parent) return err('Unbalanced brackets in formula.');
 
-      if (count > MAX_COUNT) {
-        return err(
-          `Element ${symbol} count ${count} exceeds maximum ${MAX_COUNT}`
-        );
+      index += 1;
+      const multiplier = readCount(normalized, index);
+      if (!multiplier.ok) return multiplier;
+      index = multiplier.value.next;
+
+      for (const [symbol, count] of group) {
+        const total = (parent.get(symbol) ?? 0) + count * multiplier.value.count;
+        if (total > MAX_COUNT) {
+          return err(`Total ${symbol} count ${total} exceeds the maximum of ${MAX_COUNT}.`);
+        }
+        parent.set(symbol, total);
       }
-
-      const existing = counts.get(symbol) ?? 0;
-      counts.set(symbol, existing + count);
       continue;
     }
 
-    return err(`Unexpected character: ${ch}`);
+    if (!/[A-Za-z]/.test(char)) {
+      // A digit here has no element to attach to, which is the classic
+      // "2H2O" mistake. Say so rather than silently dropping it.
+      return /\d/.test(char)
+        ? err(`Unexpected digit "${char}" — a count must follow an element symbol.`)
+        : err(`Unexpected "${char}" — that is not valid in a chemical formula.`);
+    }
+
+    const symbol = readSymbol(normalized, index);
+    if (symbol === null) {
+      return err(`Unexpected "${char}" — element symbols start with a capital letter.`);
+    }
+    if (!elementBySymbol(symbol.value)) {
+      // Quote the whole run of letters, not the two the symbol reader took, so
+      // "Xyz" is reported as "Xyz" rather than the more confusing "Xy".
+      return err(`Unknown element "${runOfLetters(normalized, index)}".`);
+    }
+    index = symbol.next;
+
+    const count = readCount(normalized, index);
+    if (!count.ok) return count;
+    index = count.value.next;
+
+    const frame = stack[stack.length - 1];
+    if (!frame) return err('Unbalanced brackets in formula.');
+    const total = (frame.get(symbol.value) ?? 0) + count.value.count;
+    if (total > MAX_COUNT) {
+      return err(`Total ${symbol.value} count ${total} exceeds the maximum of ${MAX_COUNT}.`);
+    }
+    frame.set(symbol.value, total);
   }
 
-  return ok(counts);
-}
+  if (openers.length > 0) {
+    return err(`Unbalanced brackets: "${openers[openers.length - 1]}" is never closed.`);
+  }
+  if (counts.size === 0) return err('Enter a formula, for example C6H12O6.');
 
-/** Check if a character is a Unicode subscript digit. */
-function isUnicodeSubscript(ch: string): boolean {
-  return /^[₀-₉]$/.test(ch);
-}
-
-/** Convert Unicode subscript to ASCII digit. */
-function unicodeSubscriptToDigit(ch: string): string {
-  const code = ch.charCodeAt(0);
-  return String(code - 0x2080); // U+2080 is subscript 0
+  return ok({ counts, canonical: toHill(counts) });
 }
 
 /**
- * Build canonical Hill notation from element counts.
- * Rule: Carbon first, hydrogen second (if present), then all other elements
- * in alphabetic order. Counts of 1 are omitted.
+ * Strips whitespace, folds Unicode subscripts to ASCII digits, and removes a
+ * trailing ionic charge. The charge describes the species, not its composition,
+ * so carrying it into the counts would make `[Fe(CN)6]3-` claim three atoms of
+ * nothing.
  */
-function buildCanonical(counts: ReadonlyMap<string, number>): string {
-  const parts: string[] = [];
+function normalize(input: string): string {
+  const folded = input
+    .replace(/[₀-₉]/g, (digit) => SUBSCRIPTS[digit] ?? digit)
+    .replace(/\s+/g, '');
+  // Anchored to a preceding symbol or bracket, so a bare "-" still fails.
+  return folded.replace(/(?<=[A-Za-z0-9)\]}])\d*[+-]+$/, '');
+}
 
-  // Carbon first.
-  const cCount = counts.get('C');
-  if (cCount !== undefined) {
-    parts.push(cCount === 1 ? 'C' : `C${cCount}`);
+/** The full alphabetic run at `start`, used only to quote errors back accurately. */
+function runOfLetters(text: string, start: number): string {
+  let end = start;
+  while (end < text.length && /[A-Za-z]/.test(text[end] as string)) end += 1;
+  return text.slice(start, end);
+}
+
+function readSymbol(text: string, start: number): { value: string; next: number } | null {
+  const first = text[start];
+  if (first === undefined || !/[A-Z]/.test(first)) return null;
+  const second = text[start + 1];
+  if (second !== undefined && /[a-z]/.test(second)) {
+    return { value: first + second, next: start + 2 };
+  }
+  return { value: first, next: start + 1 };
+}
+
+/** An absent count means one, which is why `H2O` has a single oxygen. */
+function readCount(text: string, start: number): Result<{ count: number; next: number }> {
+  let end = start;
+  while (end < text.length && /\d/.test(text[end] as string)) end += 1;
+  if (end === start) return ok({ count: 1, next: start });
+
+  const digits = text.slice(start, end);
+  const count = Number.parseInt(digits, 10);
+  if (!Number.isFinite(count)) return err(`"${digits}" is not a valid count.`);
+  if (count === 0) return err('A count of zero is not a formula; remove the element instead.');
+  if (count > MAX_COUNT) return err(`Count ${count} exceeds the maximum of ${MAX_COUNT}.`);
+  return ok({ count, next: end });
+}
+
+/**
+ * Hill notation. Carbon first and hydrogen second **only when carbon is
+ * present** — without carbon, hydrogen sorts alphabetically like everything
+ * else, which is why water is H2O but ammonia is H3N.
+ */
+function toHill(counts: ReadonlyMap<string, number>): string {
+  const symbols = [...counts.keys()];
+  const ordered: string[] = [];
+
+  if (counts.has('C')) {
+    ordered.push('C');
+    if (counts.has('H')) ordered.push('H');
+    ordered.push(...symbols.filter((s) => s !== 'C' && s !== 'H').sort());
+  } else {
+    ordered.push(...symbols.sort());
   }
 
-  // Hydrogen second.
-  const hCount = counts.get('H');
-  if (hCount !== undefined) {
-    parts.push(hCount === 1 ? 'H' : `H${hCount}`);
-  }
-
-  // All other elements in alphabetic order.
-  const otherElements = Array.from(counts.keys())
-    .filter(el => el !== 'C' && el !== 'H')
-    .sort();
-
-  for (const element of otherElements) {
-    const count = counts.get(element);
-    if (count !== undefined) {
-      parts.push(count === 1 ? element : `${element}${count}`);
-    }
-  }
-
-  return parts.join('');
+  return ordered
+    .map((symbol) => {
+      const count = counts.get(symbol) ?? 0;
+      return count === 1 ? symbol : `${symbol}${count}`;
+    })
+    .join('');
 }

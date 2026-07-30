@@ -11,10 +11,18 @@
  * translation layer to drift out of sync.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Ops the sidecar answers. There is deliberately no batch op. */
-export type SidecarOp = 'ping' | 'analyze' | 'conformer' | 'descriptors';
+export type SidecarOp =
+  | 'ping'
+  | 'analyze'
+  | 'conformer'
+  | 'descriptors'
+  | 'angles'
+  | 'vsepr'
+  | 'stereo'
+  | 'predict';
 
 /**
  * A structure, in whichever form the caller has.
@@ -93,6 +101,197 @@ export interface SidecarInfo {
 }
 
 /**
+ * One measured bond angle, in degrees, read off an existing 3D conformer.
+ * `center` is the vertex; `a` and `b` are its two bonded neighbours. Indices
+ * are into the conformer's atom list.
+ */
+export interface BondAngle {
+  center: number;
+  a: number;
+  b: number;
+  degrees: number;
+}
+
+export interface BondAngles {
+  angles: readonly BondAngle[];
+}
+
+/** The standard VSEPR shape names, plus the refusal. */
+export type VseprShape =
+  | 'linear'
+  | 'bent'
+  | 'trigonal planar'
+  | 'trigonal pyramidal'
+  | 'tetrahedral'
+  | 'trigonal bipyramidal'
+  | 'seesaw'
+  | 'T-shaped'
+  | 'octahedral'
+  | 'square pyramidal'
+  | 'square planar';
+
+/**
+ * A VSEPR verdict for one centre atom.
+ *
+ * `applicable: false` is a first-class answer, not an error. VSEPR is the wrong
+ * theory for transition metals and misleading for aromatic heteroatoms whose
+ * lone pairs are delocalized, and a confident wrong shape in a teaching tool is
+ * worse than no shape at all.
+ */
+export interface VseprCentre {
+  atomIndex: number;
+  symbol: string;
+  applicable: boolean;
+  /** Present only when `applicable`. */
+  shape: VseprShape | null;
+  /** Present only when `applicable`. */
+  stericNumber: number | null;
+  bondedAtoms: number;
+  lonePairs: number | null;
+  /** Present only when not `applicable`: why the model declines. */
+  reason: string | null;
+}
+
+export interface VseprShapes {
+  centres: readonly VseprCentre[];
+}
+
+/** One tetrahedral stereocentre with its CIP descriptor. */
+export interface ChiralCentre {
+  atomIndex: number;
+  label: string;
+}
+
+/** One stereogenic double bond. */
+export interface DoubleBondStereo {
+  bondIndex: number;
+  label: 'E' | 'Z';
+}
+
+/**
+ * How two structures are related. `identical` and `unrelated` are both real
+ * answers — two compounds sharing a formula are not automatically isomers of
+ * any interesting kind.
+ */
+export type IsomerRelation =
+  | 'identical'
+  | 'constitutional'
+  | 'enantiomers'
+  | 'diastereomers'
+  | 'unrelated';
+
+/**
+ * Stereochemistry for one structure, and optionally its relationship to a
+ * second one passed as `compareTo`.
+ */
+export interface StereoInfo {
+  inchi: string;
+  inchiKey: string;
+  /** The InChI layers the comparison relies on. Null when a layer is absent. */
+  layers: {
+    connectivity: string | null;
+    tetrahedral: string | null;
+    mirror: string | null;
+    stereo: string | null;
+  };
+  /** Connectivity-only SMILES: the key that separates constitutional isomers. */
+  skeleton: string;
+  chiralCentres: readonly ChiralCentre[];
+  doubleBondStereo: readonly DoubleBondStereo[];
+  /** Only present when the request carried `compareTo`. */
+  relation: IsomerRelation | null;
+}
+
+/**
+ * A modelled value. Never a point estimate: the band is the honest form, and
+ * the model that produced it travels with it so the panel can attribute it.
+ *
+ * `applicable: false` means the model refuses — an unmatched functional group,
+ * a metal, or an ion. A partial group match must never produce a number.
+ */
+export interface Estimate {
+  applicable: boolean;
+  /** Both null when not applicable. Degrees Celsius. */
+  low: number | null;
+  high: number | null;
+  /** Half-width of the band, in degrees Celsius, from the model's published error. */
+  uncertainty: number | null;
+  /** e.g. 'Joback group contribution'. */
+  model: string;
+  /** Present only when not applicable: why the model declines. */
+  reason: string | null;
+}
+
+export interface Predictions {
+  meltingPointC: Estimate;
+}
+
+/** One known compound returned by a formula search. Metadata only, by design. */
+export interface FormulaHit {
+  cid: number;
+  title: string | null;
+  formula: string | null;
+  molecularWeight: number | null;
+  canonicalSmiles: string | null;
+}
+
+/**
+ * A capped result set. `total` is what PubChem says exists, so the UI can
+ * disclose that the list is a sample rather than the whole isomer space.
+ */
+export interface FormulaResults {
+  formula: string;
+  hits: readonly FormulaHit[];
+  total: number;
+  cap: number;
+}
+
+/**
+ * The molecular graph as it is written to disk.
+ *
+ * Structurally identical to `MoleculeGraph` in `src/builder/graph.ts`, but
+ * declared here rather than imported: the main process compiles only `electron`
+ * and `src/shared`, and pulling the builder across that line to save a type
+ * alias would widen the seam for nothing.
+ */
+export interface StoredAtom {
+  id: string;
+  element: string;
+  x: number;
+  y: number;
+  z: number;
+  charge: number;
+}
+
+export interface StoredBond {
+  id: string;
+  a: string;
+  b: string;
+  order: 1 | 2 | 3;
+}
+
+export interface StoredGraph {
+  atoms: readonly StoredAtom[];
+  bonds: readonly StoredBond[];
+  seq: number;
+}
+
+export interface SavedMolecule {
+  version: 1;
+  name: string;
+  /** Epoch milliseconds. Stored as a number so no locale ever has to parse it. */
+  savedAt: number;
+  graph: StoredGraph;
+}
+
+/** What `library.list()` returns: enough to render the list without loading it. */
+export interface LibraryEntry {
+  name: string;
+  savedAt: number;
+  atomCount: number;
+}
+
+/**
  * Explicit success/failure at the process boundary. The renderer must handle
  * both — a dead sidecar or an unparseable structure is a normal outcome, not
  * an exception to swallow.
@@ -109,12 +308,31 @@ export interface MoleQLApi {
     analyze(input: StructureInput): Promise<Result<Analysis>>;
     conformer(input: StructureInput): Promise<Result<Conformer>>;
     descriptors(input: StructureInput): Promise<Result<ComputedDescriptors>>;
+    /** Measured off a conformer the caller already has. Never embeds. */
+    angles(input: StructureInput): Promise<Result<BondAngles>>;
+    vsepr(input: StructureInput): Promise<Result<VseprShapes>>;
+    stereo(input: StructureInput & { compareTo?: string }): Promise<Result<StereoInfo>>;
+    /** Modelled values only. Everything here lands in the estimated tier. */
+    predict(input: StructureInput): Promise<Result<Predictions>>;
   };
   /**
    * Network lookups live in the main process, so the renderer can keep a CSP
    * that blocks every external host.
    */
   identify(smiles: string): Promise<Result<Identity | null>>;
+  /**
+   * Formula search. Asynchronous at PubChem's end (it may hand back a ListKey
+   * to poll), so this can take seconds and must never sit on the interactive
+   * path. Returns metadata only — no structure is downloaded per hit.
+   */
+  searchFormula(formula: string, cap: number): Promise<Result<FormulaResults>>;
+  /** Locally saved molecules. The graph is stored, never the derived conformer. */
+  library: {
+    list(): Promise<Result<readonly LibraryEntry[]>>;
+    save(name: string, graph: StoredGraph): Promise<Result<void>>;
+    load(name: string): Promise<Result<SavedMolecule>>;
+    remove(name: string): Promise<Result<void>>;
+  };
   /** Persisted UI state — overlay toggles, pins, auto-rotate settings. */
   prefs: {
     getAll(): Promise<Record<string, unknown>>;

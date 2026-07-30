@@ -7,8 +7,8 @@
  * the panel opens with null descriptors. A closed panel computes nothing.
  */
 
-import type { Analysis, ComputedDescriptors, Identity } from '../shared/protocol';
-import { formatNumber, subscriptFormula } from './format';
+import type { Analysis, ComputedDescriptors, Identity, Predictions } from '../shared/protocol';
+import { formatNumber, formatRange, subscriptFormula } from './format';
 
 export interface PanelState {
   /** Panel is open or closed. */
@@ -35,6 +35,15 @@ export interface PanelState {
 
   /** Keys the user has pinned to the viewport (persisted via prefs). */
   pinned: readonly string[];
+
+  /**
+   * Modelled values for the estimated tier.
+   * - undefined: not asked yet
+   * - null: asked, and nothing came back
+   * - a `Predictions`: the model answered, which includes answering "I can't".
+   *   A refusal is a real result and must be shown as one, not as an absence.
+   */
+  predictions?: Predictions | null | undefined;
 }
 
 export interface PropertyPanelHandlers {
@@ -46,6 +55,12 @@ export interface PropertyPanelHandlers {
 
   /** Panel is open with null descriptors; request computation. Called exactly once per open. */
   onRequestDescriptors(): void;
+
+  /**
+   * Panel is open and has no predictions yet. Same laziness rule as descriptors:
+   * a closed panel predicts nothing. Optional so existing callers keep working.
+   */
+  onRequestPredictions?(): void;
 }
 
 /**
@@ -182,7 +197,7 @@ export class PropertyPanel {
     }
 
     // Estimated section (model predictions, always shown)
-    const estimatedSection = this.renderEstimatedSection();
+    const estimatedSection = this.renderEstimatedSection(state);
     content.appendChild(estimatedSection);
   }
 
@@ -396,7 +411,7 @@ export class PropertyPanel {
    * contract forbids. When a model does arrive, its value must be rendered
    * through `formatRange` from ./format — a band, never a point.
    */
-  private renderEstimatedSection(): HTMLElement {
+  private renderEstimatedSection(state: PanelState): HTMLElement {
     const section = document.createElement('div');
     section.className = 'property-panel-section property-panel-section-estimated';
     section.setAttribute('data-section', 'estimated');
@@ -406,14 +421,68 @@ export class PropertyPanel {
     title.textContent = 'Estimated';
     section.appendChild(title);
 
-    // No prediction model ships in MVP — show honest empty state
-    const emptyEl = document.createElement('div');
-    emptyEl.className = 'property-panel-message';
-    emptyEl.textContent =
-      'No prediction model ships in the MVP. Estimated properties will appear here when a model is added.';
-    section.appendChild(emptyEl);
+    const predictions = state.predictions;
+
+    if (predictions === undefined) {
+      // Not asked yet. Ask once, the same way descriptors are requested.
+      this.handlers.onRequestPredictions?.();
+      section.appendChild(this.message('Estimating…'));
+      return section;
+    }
+
+    if (predictions === null) {
+      section.appendChild(this.message('No estimate available for this structure.'));
+      return section;
+    }
+
+    const melting = predictions.meltingPointC;
+
+    if (!melting.applicable || melting.low === null || melting.high === null) {
+      // The model declining is a result worth showing. A learner who sees why
+      // the estimate is absent has learned something; a blank row teaches
+      // nothing and invites the assumption that the app simply failed.
+      const reason = melting.reason ?? 'the model does not cover this structure';
+      section.appendChild(
+        this.message(`Melting point not estimated — ${reason}. (${melting.model})`),
+      );
+      return section;
+    }
+
+    // A range, never a point. The width is the statement of confidence, and
+    // collapsing it to a midpoint would be the one presentation the honesty
+    // contract forbids.
+    const row = document.createElement('div');
+    row.className = 'property-panel-row property-panel-row-estimated';
+    row.setAttribute('data-key', 'meltingPointC');
+
+    const label = document.createElement('span');
+    label.className = 'property-panel-row-label';
+    label.textContent = 'Melting point';
+    row.appendChild(label);
+
+    const value = document.createElement('span');
+    value.className = 'property-panel-row-value';
+    value.textContent = `roughly ${formatRange(melting.low, melting.high, '°C')}`;
+    row.appendChild(value);
+
+    section.appendChild(row);
+
+    const attribution = document.createElement('p');
+    attribution.className = 'property-panel-attribution';
+    attribution.textContent =
+      melting.uncertainty === null
+        ? `Estimated by ${melting.model}.`
+        : `Estimated by ${melting.model}, ±${formatNumber(melting.uncertainty, 0)} °C.`;
+    section.appendChild(attribution);
 
     return section;
+  }
+
+  private message(text: string): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'property-panel-message';
+    el.textContent = text;
+    return el;
   }
 
   private addRow(

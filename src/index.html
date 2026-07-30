@@ -39,7 +39,7 @@
         Properties
       </button>
 
-      <!-- Settings: auto-rotate toggle + speed, gesture toggle -->
+      <!-- Settings: auto-rotate toggle + speed, gesture toggle, overlays, representation, etc. -->
       <section id="settings" role="region" aria-label="Display settings">
         <div class="setting-group">
           <label>
@@ -66,7 +66,33 @@
             <span>Hand gestures</span>
           </label>
         </div>
+        <div class="setting-group">
+          <label>
+            <input type="checkbox" id="overlay-bond-angles" aria-label="Show bond angles" />
+            <span>Bond angles</span>
+          </label>
+        </div>
+        <div class="setting-group">
+          <label>
+            <input type="checkbox" id="overlay-vsepr" aria-label="Show VSEPR shapes" />
+            <span>VSEPR shapes</span>
+          </label>
+        </div>
+        <div class="setting-group">
+          <label for="representation-select">Display style:</label>
+          <select id="representation-select" aria-label="Molecular representation">
+            <option value="ball-and-stick">Ball and stick</option>
+            <option value="space-filling">Space filling</option>
+            <option value="wireframe">Wireframe</option>
+          </select>
+        </div>
       </section>
+
+      <!-- Library panel -->
+      <section id="library" role="region" aria-label="Molecule library"></section>
+
+      <!-- Formula search -->
+      <section id="formula-search" role="region" aria-label="Formula search"></section>
 
       <!-- Camera preview: gesture layer webcam -->
       <div id="camera-preview" role="region" aria-label="Camera preview for hand tracking">

@@ -234,13 +234,13 @@ Splits cleanly into what is reliable and what is heuristic:
 |---|---|
 | Chain vs. positional vs. functional-group isomer | RDKit does not classify these. Requires graph comparison for skeleton differences and SMARTS functional-group matching. Doable, but it is *our* code and it will have edge cases |
 
-**Disputed finding, must be resolved by spike:** the research pass reported that RDKit has no `EnumerateStereoisomers`. That contradicts my understanding — `rdkit.Chem.EnumerateStereoisomers.EnumerateStereoisomers` has existed for years. Do not write the manual 2^N permutation fallback until someone has actually run `from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers` against the pinned RDKit version. If it exists, that is ~50 lines of custom code deleted.
+**RESOLVED, 2026-07-30:** `rdkit.Chem.EnumerateStereoisomers.EnumerateStereoisomers` is confirmed to exist and is in use. No manual permutation fallback was needed.
 
 **VSEPR and bond angles.**
 
 Bond angles are genuinely trivial: `rdMolTransforms.GetAngleDeg(conf, i, j, k)` against an existing 3D conformer. (Research cited this as `AllChem.GetAngleDeg`; confirm the exact module path at implementation time — it lives in `rdMolTransforms`.)
 
-VSEPR shape naming has **no open-source implementation to borrow** and must be hand-rolled — but it is small. Steric number = bonded atoms + lone pairs, where lone pairs derive from valence electrons minus bonding electrons, adjusted for formal charge and radicals. RDKit exposes every input needed (`GetPeriodicTable().GetNumOuterElecs()`, `GetBondTypeAsDouble()`, `GetFormalCharge()`, `GetNumRadicalElectrons()`). A steric-number lookup table maps to the standard names: linear, bent, trigonal planar, trigonal pyramidal, tetrahedral, seesaw, T-shaped, octahedral, square planar. Roughly 100 lines.
+VSEPR shape naming has **no open-source implementation to borrow** and must be hand-rolled — but it is small. Steric number = bonded atoms + lone pairs, where lone pairs derive from valence electrons minus bonding electrons, adjusted for formal charge and radicals. RDKit exposes every input needed (`GetPeriodicTable().GetNOuterElecs()`, `GetBondTypeAsDouble()`, `GetFormalCharge()`, `GetNumRadicalElectrons()`). A steric-number lookup table maps to the standard names: linear, bent, trigonal planar, trigonal pyramidal, tetrahedral, seesaw, T-shaped, octahedral, square planar. Roughly 100 lines. [Implementation verified against RDKit 2024.03.1 (pinned version)]
 
 The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (lone pairs delocalized into the π system) and **transition metals** (wrong theory entirely). The feature must detect both and display "not applicable" rather than a confident wrong shape. That is why the capability is scoped to main-group elements — the "(if available)" in the original request is exactly right, and the app should be the thing that knows when it is not available.
 

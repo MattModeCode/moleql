@@ -8,7 +8,12 @@
  * in the main process behind `window.moleql`.
  */
 
-import { MoleculeController, type PanelViewState, type StripViewState } from './app';
+import {
+  MoleculeController,
+  type OverlayData,
+  type PanelViewState,
+  type StripViewState,
+} from './app';
 import type { BondOrder } from './builder/graph';
 import { PaletteView } from './builder/palette-view';
 import {
@@ -19,15 +24,25 @@ import {
   type WorkspaceState,
 } from './builder/workspace';
 import { GesturePipeline, type GestureCommand } from './gesture/pipeline';
+import { IsomerSwitcher } from './isomers/switcher';
+import { LibraryView } from './library/library-view';
+import { MetricsCollector } from './metrics/collector';
+import { Overlays, type OverlayKind, type OverlayState } from './overlays/overlay-state';
 import { PropertyPanel } from './panel/property-panel';
 import { MoleculeStrip } from './panel/strip';
 import { PRESETS } from './presets';
+import type { StoredGraph } from './shared/protocol';
 import { AutoRotate } from './viewer/autorotate';
-import { MoleculeViewer } from './viewer/viewer';
+import {
+  toRepresentation,
+} from './viewer/representation';
+import { MoleculeViewer, type ViewerLabel } from './viewer/viewer';
 
 const PREF_PINS = 'pins';
 const PREF_AUTOROTATE_ENABLED = 'autorotate.enabled';
 const PREF_AUTOROTATE_SPEED = 'autorotate.degPerSec';
+const PREF_OVERLAYS = 'overlays';
+const PREF_REPRESENTATION = 'representation';
 const DEFAULT_SPEED_DEG_PER_SEC = 12;
 const TOAST_MS = 6000;
 
@@ -53,6 +68,11 @@ const elements = {
   autoRotateSpeed: required<HTMLInputElement>('autorotate-speed'),
   autoRotateSpeedValue: required<HTMLElement>('autorotate-speed-value'),
   gestureEnabled: required<HTMLInputElement>('gesture-enabled'),
+  overlayBondAngles: required<HTMLInputElement>('overlay-bond-angles'),
+  overlayVsepr: required<HTMLInputElement>('overlay-vsepr'),
+  representationSelect: required<HTMLSelectElement>('representation-select'),
+  libraryContainer: required<HTMLElement>('library'),
+  formulaSearchContainer: required<HTMLElement>('formula-search'),
 };
 
 /** Transient, non-blocking messages. Failures are reported, never swallowed. */
@@ -72,15 +92,70 @@ const autoRotate = new AutoRotate({
   reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 });
 
+/**
+ * Session instrumentation. Everything it measures originates in the renderer —
+ * gesture frames, viewer frames, conformer solves — so it stays here rather
+ * than making a main-process round trip to observe values this process already
+ * holds.
+ */
+const metrics = new MetricsCollector({ now: () => performance.now() });
+metrics.markAppStart();
+
+const overlays = new Overlays({
+  read: () => null,
+  write: (state) => void window.moleql.prefs.set(PREF_OVERLAYS, state),
+});
+
+/** The two overlays' labels are kept apart so either can be cleared alone. */
+const overlayLabels: Record<OverlayKind, readonly ViewerLabel[]> = {
+  bondAngles: [],
+  vsepr: [],
+};
+
+function renderOverlay(data: OverlayData): void {
+  if (data.kind === 'bondAngles') {
+    overlayLabels.bondAngles =
+      data.value === null
+        ? []
+        : data.value.angles.map((angle) => ({
+            atoms: [angle.a, angle.center, angle.b],
+            text: `${angle.degrees.toFixed(1)}°`,
+          }));
+  } else {
+    overlayLabels.vsepr =
+      data.value === null
+        ? []
+        : data.value.centres
+            // A centre the model declined is silently omitted rather than
+            // labelled "not applicable" on every hydrogen in the molecule. The
+            // refusal is stated in the panel, where there is room to say why.
+            .filter((centre) => centre.applicable && centre.shape !== null)
+            .map((centre) => ({
+              atoms: [centre.atomIndex],
+              text: `${centre.symbol}: ${centre.shape ?? ''}`,
+            }));
+  }
+  viewer.showLabels([...overlayLabels.bondAngles, ...overlayLabels.vsepr]);
+}
+
 const controller = new MoleculeController({
   chem: {
     analyze: (input) => window.moleql.chem.analyze(input),
     conformer: (input) => window.moleql.chem.conformer(input),
     descriptors: (input) => window.moleql.chem.descriptors(input),
+    angles: (input) => window.moleql.chem.angles(input),
+    vsepr: (input) => window.moleql.chem.vsepr(input),
+    predict: (input) => window.moleql.chem.predict(input),
   },
   identify: (smiles) => window.moleql.identify(smiles),
   showStructure: (molblock) => viewer.loadMolBlock(molblock),
   clearStructure: () => viewer.clear(),
+  overlayEnabled: (kind) => overlays.isOn(kind),
+  renderOverlay: (data) => renderOverlay(data),
+  metrics: {
+    recordConformerSolve: () => metrics.recordConformerSolve(),
+    recordStructureViewed: (key) => metrics.recordStructureViewed(key),
+  },
   renderStrip: (state: StripViewState) => strip.render(state),
   renderPanel: (state: PanelViewState) => {
     elements.panel.hidden = !state.open;
@@ -101,6 +176,7 @@ const panel = new PropertyPanel(elements.panel, {
   },
   onPinToggle: (key) => controller.togglePin(key),
   onRequestDescriptors: () => controller.requestDescriptors(),
+  onRequestPredictions: () => controller.requestPredictions(),
 });
 
 // ---------- builder ----------
@@ -122,7 +198,10 @@ function dispatch(action: WorkspaceAction): void {
   workspace = next;
   palette.render(workspace);
   autoRotate.noteActivity(); // building counts as activity, per the PRD
-  if (graphChanged) controller.setGraph(workspace.graph);
+  if (graphChanged) {
+    controller.setGraph(workspace.graph);
+    libraryView.setCurrentGraph(workspace.graph);
+  }
 }
 
 /**
@@ -156,6 +235,11 @@ document.addEventListener('keydown', (event) => {
     dispatch({ type: event.shiftKey ? 'redo' : 'undo' });
     return;
   }
+  if (meta && event.key.toLowerCase() === 'd') {
+    event.preventDefault();
+    dispatch({ type: 'duplicate' });
+    return;
+  }
   if (event.key === 'Backspace' || event.key === 'Delete') {
     if (!workspace.selectedAtomId) return;
     event.preventDefault();
@@ -169,6 +253,34 @@ elements.panelToggle.addEventListener('click', () => {
   const opening = elements.panel.hidden;
   controller.setPanelOpen(opening);
   if (opening) controller.requestDescriptors();
+});
+
+// ---------- overlay toggles ----------
+
+elements.overlayBondAngles.addEventListener('change', () => {
+  overlays.toggle('bondAngles');
+  void window.moleql.prefs
+    .set(PREF_OVERLAYS, overlays.state)
+    .catch(() => toast('could not save overlay setting', 'warning'));
+  controller.overlayChanged('bondAngles');
+});
+
+elements.overlayVsepr.addEventListener('change', () => {
+  overlays.toggle('vsepr');
+  void window.moleql.prefs
+    .set(PREF_OVERLAYS, overlays.state)
+    .catch(() => toast('could not save overlay setting', 'warning'));
+  controller.overlayChanged('vsepr');
+});
+
+// ---------- representation select ----------
+
+elements.representationSelect.addEventListener('change', () => {
+  const mode = toRepresentation(elements.representationSelect.value);
+  viewer.setRepresentation(mode);
+  void window.moleql.prefs
+    .set(PREF_REPRESENTATION, mode)
+    .catch(() => toast('could not save representation setting', 'warning'));
 });
 
 // ---------- presets ----------
@@ -220,6 +332,62 @@ function mountPresets(): void {
 
   group.append(label, select);
   elements.settings.prepend(group);
+}
+
+// ---------- library view ----------
+
+const libraryView = new LibraryView(elements.libraryContainer, {
+  onLoad: (graph: StoredGraph) => {
+    autoRotate.noteActivity();
+    workspace = initialWorkspace();
+    workspace = { ...workspace, graph };
+    palette.render(workspace);
+    controller.setGraph(graph);
+    toast('Molecule loaded from library', 'success');
+    libraryView.setCurrentGraph(workspace.graph);
+  },
+  onError: (message: string) => toast(message, 'error'),
+});
+
+// ---------- isomer switcher ----------
+
+// Mounts itself into the container and owns its own state from there, so
+// there is nothing for the entry point to hold on to.
+new IsomerSwitcher(elements.formulaSearchContainer, {
+  onSelect: (smiles: string) => {
+    autoRotate.noteActivity();
+    workspace = initialWorkspace();
+    palette.render(workspace);
+    void controller
+      .loadSmiles(smiles)
+      .then(() => viewer.autoView())
+      .catch((cause: unknown) => toast(`could not load that compound: ${String(cause)}`));
+  },
+  onError: (message: string) => toast(message, 'error'),
+});
+
+// ---------- metrics export button ----------
+
+function mountMetricsExport(): void {
+  const group = document.createElement('div');
+  group.className = 'setting-group';
+
+  const button = document.createElement('button');
+  button.textContent = 'Copy session metrics';
+  button.className = 'metrics-export-button';
+  button.type = 'button';
+  button.addEventListener('click', () => {
+    const snapshot = metrics.snapshot();
+    const json = JSON.stringify(snapshot, null, 2);
+    void navigator.clipboard.writeText(json).then(() => {
+      toast('Metrics copied to clipboard', 'success');
+    }).catch(() => {
+      toast('Could not copy metrics to clipboard', 'error');
+    });
+  });
+
+  group.append(button);
+  elements.settings.append(group);
 }
 
 // ---------- idle auto-rotate ----------
@@ -322,13 +490,31 @@ async function restorePreferences(): Promise<void> {
     elements.autoRotateEnabled.checked = true;
   }
   syncAutoRotate();
+
+  // Restore overlays state
+  const overlayState = saved[PREF_OVERLAYS];
+  if (overlayState && typeof overlayState === 'object') {
+    overlays.hydrate(overlayState as Partial<OverlayState>);
+    elements.overlayBondAngles.checked = overlays.isOn('bondAngles');
+    elements.overlayVsepr.checked = overlays.isOn('vsepr');
+    controller.overlayChanged('bondAngles');
+    controller.overlayChanged('vsepr');
+  }
+
+  // Restore representation
+  const representation = saved[PREF_REPRESENTATION];
+  const mode = toRepresentation(representation);
+  elements.representationSelect.value = mode;
+  viewer.setRepresentation(mode);
 }
 
 async function boot(): Promise<void> {
   elements.cameraPreview.hidden = true;
   mountPresets();
+  mountMetricsExport();
   palette.render(workspace);
   strip.render({ formula: null, name: null, valence: null });
+  libraryView.setCurrentGraph(workspace.graph);
   await restorePreferences();
 
   const info = await window.moleql.chem.info();

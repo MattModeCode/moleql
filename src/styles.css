@@ -185,6 +185,12 @@ body {
      because a silently cut-off column looks like a missing element, not a
      missing scrollbar. */
   overflow-x: auto;
+  /* And never squash vertically. As a flex child this defaults to shrinking,
+     which let the library and formula-search panels compress the table to a
+     row and a half — hiding most of the periodic table, which is the core
+     interaction of the whole product. The palette scrolls; the table does not
+     shrink. */
+  flex-shrink: 0;
 }
 
 .palette-element-tile {
@@ -468,6 +474,11 @@ body {
   gap: 12px;
   font-size: 13px;
   overflow-y: auto;
+  /* Settings is an `auto` row against the palette's `1fr`, so every control
+     added here comes straight out of the palette's height. Capped and
+     scrollable so the periodic table and its undo/redo controls stay on
+     screen — the palette is the core interaction and keeps priority. */
+  max-height: 38vh;
 }
 
 .setting-group {
@@ -696,4 +707,338 @@ body {
 :focus-visible {
   outline: 2px solid #60a5fa;
   outline-offset: 2px;
+}
+
+/* Overlay toggles and representation select */
+#settings label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+#settings input[type="checkbox"] {
+  cursor: pointer;
+  margin: 0;
+}
+
+#settings select {
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 4px 6px;
+  font-size: 12px;
+  border-radius: 3px;
+  cursor: pointer;
+  width: 100%;
+}
+
+#settings select:hover {
+  border-color: #4b5563;
+}
+
+#settings select:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+/* Library view */
+#library {
+  padding: 8px;
+  border-top: 1px solid #2a2f3f;
+  border-bottom: 1px solid #2a2f3f;
+  margin: 8px 0;
+}
+
+.library-panel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-input-group {
+  display: flex;
+  gap: 6px;
+}
+
+.library-name-input {
+  flex: 1;
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: 3px;
+}
+
+.library-save-button {
+  background: #3b82f6;
+  border: 1px solid #60a5fa;
+  color: #e0e0e0;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.library-save-button:hover {
+  background: #2563eb;
+}
+
+.library-save-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.library-divider {
+  border: none;
+  border-top: 1px solid #2a2f3f;
+  margin: 4px 0;
+}
+
+.library-list {
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+  padding: 4px;
+}
+
+.library-empty {
+  padding: 12px;
+  text-align: center;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.library-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.library-entry {
+  background: #0f1419;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+  padding: 6px;
+  font-size: 12px;
+}
+
+.library-entry-name {
+  font-weight: 600;
+  color: #e0e0e0;
+  margin-bottom: 2px;
+}
+
+.library-entry-meta {
+  color: #9ca3af;
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.library-entry-buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.library-button {
+  flex: 1;
+  background: #374151;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.library-button:hover {
+  background: #4b5563;
+}
+
+.library-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.library-delete-button {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: #dc2626;
+  color: #fca5a5;
+}
+
+.library-delete-button:hover {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+/* Formula search */
+#formula-search {
+  padding: 8px;
+  border-top: 1px solid #2a2f3f;
+  border-bottom: 1px solid #2a2f3f;
+  margin: 8px 0;
+}
+
+.formula-input-group {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.formula-input {
+  flex: 1;
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: 3px;
+}
+
+.formula-input:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+  border-color: #60a5fa;
+}
+
+.formula-button {
+  background: #3b82f6;
+  border: 1px solid #60a5fa;
+  color: #e0e0e0;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.formula-button:hover {
+  background: #2563eb;
+}
+
+.formula-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+#formula-error {
+  color: #fca5a5;
+  font-size: 12px;
+  margin-bottom: 6px;
+  min-height: 18px;
+}
+
+#formula-loading {
+  color: #60a5fa;
+  font-size: 12px;
+  margin-bottom: 6px;
+  font-style: italic;
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.formula-results {
+  max-height: 250px;
+  overflow-y: auto;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+}
+
+.formula-results-list {
+  padding: 6px;
+}
+
+.formula-results-caption {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-bottom: 6px;
+  display: block;
+}
+
+.formula-empty-state {
+  padding: 12px;
+  text-align: center;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.formula-hits-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.formula-hit {
+  background: #0f1419;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.formula-hit-button {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+  font-size: 12px;
+}
+
+.formula-hit-button:hover {
+  background: #1f2937;
+}
+
+.formula-hit-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.formula-hit-title {
+  font-weight: 600;
+  color: #60a5fa;
+  margin-bottom: 2px;
+}
+
+.formula-hit-meta {
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+/* Metrics export button */
+.metrics-export-button {
+  background: #6366f1;
+  border: 1px solid #818cf8;
+  color: #e0e0e0;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  width: 100%;
+  transition: background-color 100ms ease;
+}
+
+.metrics-export-button:hover {
+  background: #4f46e5;
+}
+
+.metrics-export-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
 }

@@ -6,7 +6,16 @@ import time
 
 from rdkit import RDLogger
 
-from .ops import op_analyze, op_conformer, op_descriptors, op_ping
+from .ops import (
+    op_analyze,
+    op_angles,
+    op_conformer,
+    op_descriptors,
+    op_ping,
+    op_predict,
+    op_stereo,
+    op_vsepr,
+)
 
 # Disable RDKit's verbose logging to stdout/stderr.
 RDLogger.DisableLog("rdApp.*")
@@ -17,6 +26,10 @@ OPS = {
     "analyze": op_analyze,
     "conformer": op_conformer,
     "descriptors": op_descriptors,
+    "angles": op_angles,
+    "vsepr": op_vsepr,
+    "stereo": op_stereo,
+    "predict": op_predict,
 }
 
 

@@ -1,5 +1,20 @@
 import * as NGL from 'ngl';
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import {
+  DEFAULT_REPRESENTATION,
+  nglRepresentationName,
+  type Representation,
+} from './representation';
+
+/**
+ * One overlay label: a piece of text placed at the centroid of the atoms it
+ * describes. VSEPR passes a single atom, a bond angle passes its three, and the
+ * centroid lands inside the angle where the reader is already looking.
+ */
+export interface ViewerLabel {
+  readonly atoms: readonly number[];
+  readonly text: string;
+}
 
 /**
  * The sole module allowed to manipulate the camera.
@@ -17,6 +32,10 @@ export class MoleculeViewer {
   private userInputListeners: Array<() => void> = [];
   private atomClickListeners: Array<(index: number | null) => void> = [];
   private firstLoad = true;
+  private representation: Representation = DEFAULT_REPRESENTATION;
+  /** The overlay text layer, kept separate so it can be cleared independently. */
+  private labelComponent: NGL.Component | null = null;
+  private labels: readonly ViewerLabel[] = [];
   /** Kept so `dispose()` can detach them; an inline handler cannot be removed. */
   private readonly boundListeners: Array<{
     target: EventTarget;
@@ -65,8 +84,7 @@ export class MoleculeViewer {
 
       this.component = loaded;
 
-      // Apply ball-and-stick representation
-      this.component.addRepresentation('ball+stick', {
+      this.component.addRepresentation(nglRepresentationName(this.representation), {
         quality: 'high',
       });
 
@@ -75,6 +93,10 @@ export class MoleculeViewer {
         this.stage.autoView();
         this.firstLoad = false;
       }
+
+      // A new structure invalidates the old labels: their atom indices refer to
+      // a molecule that is no longer on screen.
+      this.redrawLabels();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to load structure: ${message}`);
@@ -89,7 +111,87 @@ export class MoleculeViewer {
       this.stage.removeComponent(this.component);
       this.component = null;
     }
+    this.clearLabels();
     this.firstLoad = true;
+  }
+
+  /**
+   * Switches how the structure is drawn. Cheap: it re-skins the component that
+   * is already loaded rather than re-solving or re-parsing anything.
+   */
+  setRepresentation(mode: Representation): void {
+    if (mode === this.representation) return;
+    this.representation = mode;
+    if (!this.component) return;
+    this.component.removeAllRepresentations();
+    this.component.addRepresentation(nglRepresentationName(mode), { quality: 'high' });
+  }
+
+  get currentRepresentation(): Representation {
+    return this.representation;
+  }
+
+  /**
+   * Replaces the overlay text layer. Passing an empty list is how an overlay
+   * turns itself off — the caller never has to reach into the stage.
+   */
+  showLabels(labels: readonly ViewerLabel[]): void {
+    this.labels = labels;
+    this.redrawLabels();
+  }
+
+  clearLabels(): void {
+    this.labels = [];
+    this.redrawLabels();
+  }
+
+  private redrawLabels(): void {
+    if (this.labelComponent) {
+      this.stage.removeComponent(this.labelComponent);
+      this.labelComponent = null;
+    }
+    if (this.labels.length === 0 || !this.component) return;
+
+    const structure = (this.component as unknown as { structure?: unknown }).structure;
+    if (!structure) return;
+
+    const shape = new NGL.Shape('overlay-labels');
+    let placed = 0;
+    for (const label of this.labels) {
+      const position = this.centroid(structure, label.atoms);
+      // An index that does not resolve means the label describes a structure
+      // that is no longer displayed. Skip it rather than drawing it at origin.
+      if (!position) continue;
+      shape.addText(position, [1, 0.85, 0.3], 2.2, label.text);
+      placed += 1;
+    }
+    if (placed === 0) return;
+
+    this.labelComponent = this.stage.addComponentFromObject(shape) ?? null;
+    this.labelComponent?.addRepresentation('buffer', {});
+  }
+
+  private centroid(structure: unknown, atoms: readonly number[]): [number, number, number] | null {
+    if (atoms.length === 0) return null;
+    const store = structure as {
+      atomCount?: number;
+      getAtomProxy?: (index: number) => { x: number; y: number; z: number };
+    };
+    const count = store.atomCount ?? 0;
+    const proxyFor = store.getAtomProxy;
+    if (typeof proxyFor !== 'function') return null;
+
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    for (const index of atoms) {
+      if (!Number.isInteger(index) || index < 0 || index >= count) return null;
+      const atom = proxyFor.call(store, index);
+      x += atom.x;
+      y += atom.y;
+      z += atom.z;
+    }
+    return [x / atoms.length, y / atoms.length, z / atoms.length];
   }
 
   /**

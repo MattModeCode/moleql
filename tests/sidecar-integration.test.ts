@@ -15,6 +15,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { Sidecar, resolvePaths } from '../electron/sidecar';
+import { PROTOCOL_VERSION } from '../src/shared/protocol';
 import type { Analysis, Conformer, SidecarInfo } from '../src/shared/protocol';
 
 const appRoot = path.resolve(import.meta.dirname, '..');
@@ -30,7 +31,10 @@ describe.skipIf(!installed)('sidecar transport', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.protocolVersion).toBe(1);
+    // Against the constant, not a literal: the whole point of this assertion is
+    // that Python and TypeScript agree on the version, and a hard-coded number
+    // silently stops testing that the moment the protocol moves.
+    expect(result.value.protocolVersion).toBe(PROTOCOL_VERSION);
     expect(result.value.rdkitVersion).toMatch(/^\d{4}\./);
   });
 

@@ -1,13 +1,16 @@
-"""Chemistry operations: ping, analyze, conformer, descriptors."""
+"""Chemistry operations: ping, analyze, conformer, descriptors, angles, vsepr, stereo, predict."""
 
 from typing import Any
 
 from rdkit import Chem
-from rdkit.Chem import Descriptors, rdMolDescriptors
+from rdkit.Chem import Descriptors, rdMolDescriptors, rdMolTransforms
 
 from . import __version__
 from .geometry import embed_conformer
+from .joback import compute_joback_melting_point
+from .stereo import classify_isomer
 from .structures import parse_for_analysis, parse_structure
+from .vsepr import compute_vsepr_shapes
 
 
 def op_ping() -> dict[str, Any]:
@@ -15,7 +18,7 @@ def op_ping() -> dict[str, Any]:
     return {
         "ok": True,
         "rdkitVersion": Chem.rdBase.rdkitVersion,
-        "protocolVersion": 1,
+        "protocolVersion": 2,
     }
 
 
@@ -178,3 +181,131 @@ def op_descriptors(
         "aromaticRings": aromatic_rings,
         "heavyAtoms": heavy_atoms,
     }
+
+
+def op_angles(
+    molblock: str | None = None,
+    smiles: str | None = None,
+    add_hs: bool = False,
+) -> dict[str, Any]:
+    """
+    Compute bond angles in the molecule.
+
+    Requires an existing 3D conformer. If the input has no conformer,
+    embedding is NOT allowed; return ok:false with a clear reason.
+
+    Response: {"ok": true, "angles": [{"center": int, "a": int, "b": int, "degrees": float}]}
+    """
+    parsed, error = parse_structure(molblock=molblock, smiles=smiles, add_hs=add_hs)
+    if error or parsed is None:
+        return {"ok": False, "error": error or "Unparseable structure"}
+
+    mol = parsed.mol
+
+    # Check for conformer.
+    if not mol.GetNumConformers():
+        return {
+            "ok": False,
+            "error": "No 3D conformer found. Provide a molblock with coordinates or call conformer first.",
+        }
+
+    conf = mol.GetConformer()
+    angles = []
+
+    # Iterate every atom and every unordered pair of neighbours.
+    for atom in mol.GetAtoms():
+        atom_idx = atom.GetIdx()
+        neighbors = [n.GetIdx() for n in atom.GetNeighbors()]
+
+        # Need at least 2 neighbours for an angle.
+        if len(neighbors) < 2:
+            continue
+
+        # Every unordered pair of neighbours defines an angle.
+        for i, neighbor_a in enumerate(neighbors):
+            for neighbor_b in neighbors[i + 1 :]:
+                try:
+                    angle_deg = rdMolTransforms.GetAngleDeg(conf, neighbor_a, atom_idx, neighbor_b)
+                    angles.append({
+                        "center": atom_idx,
+                        "a": neighbor_a,
+                        "b": neighbor_b,
+                        "degrees": round(angle_deg, 1),
+                    })
+                except Exception:  # noqa: BLE001
+                    # Skip angles that cannot be computed.
+                    pass
+
+    return {"ok": True, "angles": angles}
+
+
+def op_vsepr(
+    molblock: str | None = None,
+    smiles: str | None = None,
+    add_hs: bool = False,
+) -> dict[str, Any]:
+    """
+    Compute VSEPR shapes for atoms in the molecule.
+
+    Response: {"ok": true, "centres": [...]} where each centre matches the
+    VSEPR shape TypeScript interface.
+    """
+    parsed, error = parse_structure(molblock=molblock, smiles=smiles, add_hs=add_hs)
+    if error or parsed is None:
+        return {"ok": False, "error": error or "Unparseable structure"}
+
+    mol = parsed.mol
+
+    try:
+        centres = compute_vsepr_shapes(mol)
+        return {"ok": True, "centres": centres}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"VSEPR computation failed: {str(e)}"}
+
+
+def op_stereo(
+    molblock: str | None = None,
+    smiles: str | None = None,
+    add_hs: bool = False,
+    compare_to: str | None = None,
+) -> dict[str, Any]:
+    """
+    Classify isomer and stereochemistry.
+
+    Response includes inchi, inchiKey, layers, skeleton, chiralCentres,
+    doubleBondStereo, and optionally relation (if compareTo was given).
+    """
+    parsed, error = parse_structure(molblock=molblock, smiles=smiles, add_hs=add_hs)
+    if error or parsed is None:
+        return {"ok": False, "error": error or "Unparseable structure"}
+
+    mol = parsed.mol
+
+    try:
+        result = classify_isomer(mol, compare_to=compare_to)
+        return {"ok": True, **result}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Isomer classification failed: {str(e)}"}
+
+
+def op_predict(
+    molblock: str | None = None,
+    smiles: str | None = None,
+    add_hs: bool = False,
+) -> dict[str, Any]:
+    """
+    Predict melting point using Joback group contribution.
+
+    Response: {"ok": true, "meltingPointC": {...}}
+    """
+    parsed, error = parse_structure(molblock=molblock, smiles=smiles, add_hs=add_hs)
+    if error or parsed is None:
+        return {"ok": False, "error": error or "Unparseable structure"}
+
+    mol = parsed.mol
+
+    try:
+        result = compute_joback_melting_point(mol)
+        return {"ok": True, "meltingPointC": result}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Melting point prediction failed: {str(e)}"}

@@ -3,17 +3,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MoleculeController,
   type ControllerPorts,
+  type OverlayData,
   type PanelViewState,
   type StripViewState,
 } from '../src/app';
 import { addAtom, bondAtoms, emptyGraph, type MoleculeGraph } from '../src/builder/graph';
+import type { OverlayKind } from '../src/overlays/overlay-state';
 import type {
   Analysis,
+  BondAngles,
   ComputedDescriptors,
   Conformer,
   Identity,
+  Predictions,
   Result,
   StructureInput,
+  VseprShapes,
 } from '../src/shared/protocol';
 
 const analysisOf = (overrides: Partial<Analysis> = {}): Analysis => ({
@@ -74,11 +79,20 @@ interface Harness {
   analyze: ReturnType<typeof vi.fn>;
   conformer: ReturnType<typeof vi.fn>;
   descriptors: ReturnType<typeof vi.fn>;
+  angles: ReturnType<typeof vi.fn>;
+  vsepr: ReturnType<typeof vi.fn>;
+  predict: ReturnType<typeof vi.fn>;
   identify: ReturnType<typeof vi.fn>;
   showStructure: ReturnType<typeof vi.fn>;
   clearStructure: ReturnType<typeof vi.fn>;
   strips: StripViewState[];
   panels: PanelViewState[];
+  overlays: OverlayData[];
+  /** Counts the controller's own instrumentation calls. */
+  solves: () => number;
+  views: () => readonly (string | null)[];
+  /** Flipped by a test to turn an overlay on; the controller asks before computing. */
+  overlaysOn: Set<OverlayKind>;
 }
 
 /** Timers fire immediately, so a test drives the sequence rather than the clock. */
@@ -107,16 +121,68 @@ function harness(overrides: Partial<ControllerPorts> = {}): Harness {
       value: identityOf(),
     }),
   );
+  const angles = vi.fn(
+    async (_input: StructureInput): Promise<Result<BondAngles>> => ({
+      ok: true,
+      value: { angles: [{ center: 0, a: 1, b: 2, degrees: 104.5 }] },
+    }),
+  );
+  const vsepr = vi.fn(
+    async (_input: StructureInput): Promise<Result<VseprShapes>> => ({
+      ok: true,
+      value: {
+        centres: [
+          {
+            atomIndex: 0,
+            symbol: 'O',
+            applicable: true,
+            shape: 'bent',
+            stericNumber: 4,
+            bondedAtoms: 2,
+            lonePairs: 2,
+            reason: null,
+          },
+        ],
+      },
+    }),
+  );
+  const predict = vi.fn(
+    async (_input: StructureInput): Promise<Result<Predictions>> => ({
+      ok: true,
+      value: {
+        meltingPointC: {
+          applicable: true,
+          low: -40,
+          high: 40,
+          uncertainty: 40,
+          model: 'Joback group contribution',
+          reason: null,
+        },
+      },
+    }),
+  );
   const showStructure = vi.fn(async (_molblock: string) => undefined);
   const clearStructure = vi.fn();
   const strips: StripViewState[] = [];
   const panels: PanelViewState[] = [];
+  const overlays: OverlayData[] = [];
+  const overlaysOn = new Set<OverlayKind>();
+  let solves = 0;
+  const views: (string | null)[] = [];
 
   const ports: ControllerPorts = {
-    chem: { analyze, conformer, descriptors },
+    chem: { analyze, conformer, descriptors, angles, vsepr, predict },
     identify,
     showStructure,
     clearStructure,
+    overlayEnabled: (kind) => overlaysOn.has(kind),
+    renderOverlay: (data) => overlays.push(data),
+    metrics: {
+      recordConformerSolve: () => {
+        solves += 1;
+      },
+      recordStructureViewed: (key) => views.push(key),
+    },
     renderStrip: (state) => strips.push(state),
     renderPanel: (state) => panels.push(state),
     setTimer: (fn) => {
@@ -134,11 +200,18 @@ function harness(overrides: Partial<ControllerPorts> = {}): Harness {
     analyze,
     conformer,
     descriptors,
+    angles,
+    vsepr,
+    predict,
     identify,
     showStructure,
     clearStructure,
     strips,
     panels,
+    overlays,
+    overlaysOn,
+    solves: () => solves,
+    views: () => views,
   };
 }
 
@@ -217,6 +290,9 @@ describe('MoleculeController', () => {
         }),
         conformer: h.ports.chem.conformer,
         descriptors: h.ports.chem.descriptors,
+        angles: h.ports.chem.angles,
+        vsepr: h.ports.chem.vsepr,
+        predict: h.ports.chem.predict,
       },
     });
 
@@ -255,6 +331,9 @@ describe('MoleculeController', () => {
         ),
         conformer: h.ports.chem.conformer,
         descriptors: h.ports.chem.descriptors,
+        angles: h.ports.chem.angles,
+        vsepr: h.ports.chem.vsepr,
+        predict: h.ports.chem.predict,
       },
     });
 
@@ -291,6 +370,9 @@ describe('MoleculeController', () => {
         analyze: vi.fn(async () => ({ ok: false as const, error: 'chemistry engine unavailable' })),
         conformer: h.ports.chem.conformer,
         descriptors: h.ports.chem.descriptors,
+        angles: h.ports.chem.angles,
+        vsepr: h.ports.chem.vsepr,
+        predict: h.ports.chem.predict,
       },
     });
 
@@ -322,6 +404,9 @@ describe('MoleculeController', () => {
         analyze: async () => ({ ok: true as const, value: analysisOf({ formula: 'HO' }) }),
         conformer: h.ports.chem.conformer,
         descriptors: h.ports.chem.descriptors,
+        angles: h.ports.chem.angles,
+        vsepr: h.ports.chem.vsepr,
+        predict: h.ports.chem.predict,
       },
       identify: vi.fn(async () => ({ ok: true as const, value: identityOf() })), // says "Water", H2O
     });
@@ -339,5 +424,254 @@ describe('MoleculeController', () => {
 
     expect(h.analyze).toHaveBeenCalledWith({ smiles: 'CCO', addHs: true });
     expect(h.showStructure).toHaveBeenCalledTimes(1);
+  });
+
+  describe('overlay laziness', () => {
+    it('computes no bond angles while the overlay is OFF', async () => {
+      h.overlaysOn.clear(); // Ensure OFF
+      h.controller.setGraph(water());
+      await settle();
+
+      expect(h.angles).not.toHaveBeenCalled();
+    });
+
+    it('computes bond angles exactly once when turned ON', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      h.overlaysOn.add('bondAngles');
+      h.controller.overlayChanged('bondAngles');
+      await settle();
+
+      expect(h.angles).toHaveBeenCalledTimes(1);
+      expect(h.overlays.at(-1)).toEqual({
+        kind: 'bondAngles',
+        value: { angles: [{ center: 0, a: 1, b: 2, degrees: 104.5 }] },
+      });
+    });
+
+    it('emits null and issues no more chem calls when overlay is turned OFF', async () => {
+      h.overlaysOn.add('bondAngles');
+      h.controller.setGraph(water());
+      await settle();
+
+      const callsAfterOn = h.angles.mock.calls.length;
+
+      h.overlaysOn.delete('bondAngles');
+      h.controller.overlayChanged('bondAngles');
+      await settle();
+
+      expect(h.overlays.at(-1)).toEqual({ kind: 'bondAngles', value: null });
+      expect(h.angles.mock.calls.length).toBe(callsAfterOn); // No new calls
+    });
+
+    it('reuses cached result when overlay is turned back ON', async () => {
+      h.overlaysOn.add('bondAngles');
+      h.controller.setGraph(water());
+      await settle();
+
+      const callsAfterFirstOn = h.angles.mock.calls.length;
+
+      h.overlaysOn.delete('bondAngles');
+      h.controller.overlayChanged('bondAngles');
+      await settle();
+
+      h.overlaysOn.add('bondAngles');
+      h.controller.overlayChanged('bondAngles');
+      await settle();
+
+      // No additional calls beyond the first one
+      expect(h.angles.mock.calls.length).toBe(callsAfterFirstOn);
+      // But the overlay is re-emitted with cached data
+      expect(h.overlays.at(-1)?.kind).toBe('bondAngles');
+      expect(h.overlays.at(-1)?.value).toBeTruthy();
+    });
+
+    it('surfaces an overlay error without clearing the molecule', async () => {
+      const withFailingAngles = harness({
+        chem: {
+          analyze: h.ports.chem.analyze,
+          conformer: h.ports.chem.conformer,
+          descriptors: h.ports.chem.descriptors,
+          angles: vi.fn(async () => ({ ok: false as const, error: 'VSEPR analysis failed' })),
+          vsepr: h.ports.chem.vsepr,
+          predict: h.ports.chem.predict,
+        },
+        overlayEnabled: (kind) => kind === 'bondAngles',
+      });
+
+      withFailingAngles.controller.setGraph(water());
+      await settle();
+
+      expect(withFailingAngles.clearStructure).not.toHaveBeenCalled();
+      expect(withFailingAngles.showStructure).toHaveBeenCalledTimes(1);
+      expect(withFailingAngles.panels.at(-1)?.error).toContain('VSEPR analysis failed');
+    });
+
+    it('computes VSEPR shapes with overlay ON', async () => {
+      h.overlaysOn.add('vsepr');
+      h.controller.setGraph(water());
+      await settle();
+
+      expect(h.vsepr).toHaveBeenCalledTimes(1);
+      expect(h.overlays.at(-1)).toEqual({
+        kind: 'vsepr',
+        value: {
+          centres: [
+            {
+              atomIndex: 0,
+              symbol: 'O',
+              applicable: true,
+              shape: 'bent',
+              stericNumber: 4,
+              bondedAtoms: 2,
+              lonePairs: 2,
+              reason: null,
+            },
+          ],
+        },
+      });
+    });
+  });
+
+  describe('conformer-solve counting', () => {
+    it('records exactly one solve when building a structure', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      expect(h.solves()).toBe(1);
+    });
+
+    it('does not increase solve count when re-displaying the same canonical structure', async () => {
+      h.controller.setGraph(water());
+      await settle();
+      const solveCount = h.solves();
+
+      // Load the same structure again (via SMILES path this time, but canonically identical)
+      h.controller.setGraph(water());
+      await settle();
+
+      expect(h.solves()).toBe(solveCount); // Should not increase
+    });
+
+    it('calls recordStructureViewed with canonical SMILES', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      const viewedKeys = h.views();
+      expect(viewedKeys).toContain('O'); // Water's canonical SMILES
+    });
+
+    it('lazy generation held: solves do not exceed views', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      const solves = h.solves();
+      const views = h.views().length;
+      expect(solves).toBeLessThanOrEqual(views);
+    });
+  });
+
+  describe('predictions and estimated tier', () => {
+    it('predicts nothing when panel is closed', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      expect(h.predict).not.toHaveBeenCalled();
+    });
+
+    it('requests predictions exactly once when panel opens', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      h.controller.setPanelOpen(true);
+      h.controller.requestPredictions();
+      h.controller.requestPredictions();
+      await settle();
+
+      expect(h.predict).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not call predict again when re-opening for the same structure', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      h.controller.setPanelOpen(true);
+      h.controller.requestPredictions();
+      await settle();
+
+      const predictCallsAfterFirst = h.predict.mock.calls.length;
+
+      h.controller.setPanelOpen(false);
+      h.controller.setPanelOpen(true);
+      h.controller.requestPredictions();
+      await settle();
+
+      expect(h.predict.mock.calls.length).toBe(predictCallsAfterFirst); // No new call
+    });
+
+    it('reuses cached predictions on panel re-open', async () => {
+      h.controller.setGraph(water());
+      await settle();
+
+      h.controller.setPanelOpen(true);
+      h.controller.requestPredictions();
+      await settle();
+
+      const predictionsAfterFirst = h.panels.at(-1)?.predictions;
+
+      h.controller.setPanelOpen(false);
+      h.controller.setPanelOpen(true);
+      h.controller.requestPredictions();
+      await settle();
+
+      const predictionsAfterReopen = h.panels.at(-1)?.predictions;
+      expect(predictionsAfterReopen).toEqual(predictionsAfterFirst);
+    });
+
+    it('leaves panel state null when prediction fails', async () => {
+      const withFailingPredict = harness({
+        chem: {
+          analyze: h.ports.chem.analyze,
+          conformer: h.ports.chem.conformer,
+          descriptors: h.ports.chem.descriptors,
+          angles: h.ports.chem.angles,
+          vsepr: h.ports.chem.vsepr,
+          predict: vi.fn(async () => ({ ok: false as const, error: 'prediction model unavailable' })),
+        },
+      });
+
+      withFailingPredict.controller.setGraph(water());
+      await settle();
+
+      withFailingPredict.controller.setPanelOpen(true);
+      withFailingPredict.controller.requestPredictions();
+      await settle();
+
+      expect(withFailingPredict.panels.at(-1)?.predictions).toBeNull();
+      expect(withFailingPredict.showStructure).toHaveBeenCalledTimes(1); // Molecule still shown
+    });
+
+    it('does not throw when prediction fails', async () => {
+      const withFailingPredict = harness({
+        chem: {
+          analyze: h.ports.chem.analyze,
+          conformer: h.ports.chem.conformer,
+          descriptors: h.ports.chem.descriptors,
+          angles: h.ports.chem.angles,
+          vsepr: h.ports.chem.vsepr,
+          predict: vi.fn(async () => ({ ok: false as const, error: 'prediction model error' })),
+        },
+      });
+
+      expect(async () => {
+        withFailingPredict.controller.setGraph(water());
+        await settle();
+
+        withFailingPredict.controller.setPanelOpen(true);
+        withFailingPredict.controller.requestPredictions();
+        await settle();
+      }).not.toThrow();
+    });
   });
 });

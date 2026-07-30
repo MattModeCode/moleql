@@ -25,6 +25,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:live": "vitest run --config vitest.live.config.mts",
     "test:py": "sidecar/.venv/bin/python -m pytest sidecar -q",
     "setup:py": "node scripts/setup-sidecar.mjs",
     "fetch:model": "node scripts/fetch-model.mjs",

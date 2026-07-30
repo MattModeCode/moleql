@@ -22,13 +22,17 @@
 
 import type { MoleculeGraph } from './builder/graph';
 import { toMolBlock } from './builder/molblock';
+import type { OverlayKind } from './overlays/overlay-state';
 import type {
   Analysis,
+  BondAngles,
   ComputedDescriptors,
   Conformer,
   Identity,
+  Predictions,
   Result,
   StructureInput,
+  VseprShapes,
 } from './shared/protocol';
 
 export interface StripViewState {
@@ -47,13 +51,28 @@ export interface PanelViewState {
   analysis: Analysis | null;
   error: string | null;
   pinned: readonly string[];
+  /**
+   * Modelled values for the estimated tier. `undefined` means not asked yet;
+   * the model's own refusal arrives as a `Predictions` whose estimate is
+   * `applicable: false`, which the panel must render as a refusal rather than
+   * as a missing value.
+   */
+  predictions: Predictions | null | undefined;
 }
 
 export interface ChemPort {
   analyze(input: StructureInput): Promise<Result<Analysis>>;
   conformer(input: StructureInput): Promise<Result<Conformer>>;
   descriptors(input: StructureInput): Promise<Result<ComputedDescriptors>>;
+  angles(input: StructureInput): Promise<Result<BondAngles>>;
+  vsepr(input: StructureInput): Promise<Result<VseprShapes>>;
+  predict(input: StructureInput): Promise<Result<Predictions>>;
 }
+
+/** What an overlay hands the viewer once it has been computed. */
+export type OverlayData =
+  | { kind: 'bondAngles'; value: BondAngles | null }
+  | { kind: 'vsepr'; value: VseprShapes | null };
 
 export interface ControllerPorts {
   chem: ChemPort;
@@ -64,6 +83,18 @@ export interface ControllerPorts {
   renderStrip(state: StripViewState): void;
   renderPanel(state: PanelViewState): void;
   savePins?(keys: readonly string[]): void;
+  /**
+   * Whether an overlay is currently on. The controller asks before computing,
+   * which is how "an overlay that is off is not computed" stops being a
+   * convention and becomes a guarantee.
+   */
+  overlayEnabled?(kind: OverlayKind): boolean;
+  renderOverlay?(data: OverlayData): void;
+  /** Session instrumentation. Absent in tests that do not care. */
+  metrics?: {
+    recordConformerSolve(): void;
+    recordStructureViewed(canonicalSmiles: string | null): void;
+  };
   /** Injected so tests drive the clock instead of waiting on it. */
   setTimer?: (fn: () => void, ms: number) => number;
   clearTimer?: (handle: number) => void;
@@ -76,6 +107,9 @@ interface CacheEntry {
   descriptors?: ComputedDescriptors;
   /** Present once asked; `null` records that PubChem does not know it. */
   identity?: Identity | null;
+  bondAngles?: BondAngles;
+  vsepr?: VseprShapes;
+  predictions?: Predictions;
 }
 
 /**
@@ -94,7 +128,14 @@ export class MoleculeController {
   private panelOpen = false;
   private error: string | null = null;
   private pinned: readonly string[] = [];
+  private predictions: Predictions | null | undefined = undefined;
   private busy = false;
+  /** Per-overlay request latch, keyed the same way descriptors are. */
+  private readonly overlayRequestedFor: Record<OverlayKind, string | null> = {
+    bondAngles: null,
+    vsepr: null,
+  };
+  private predictionsRequestedFor: string | null = null;
   /** Whether a structure has ever been shown, so we know not to clear on invalid. */
   private displayed = false;
   private descriptorsRequestedFor: string | null = null;
@@ -135,9 +176,10 @@ export class MoleculeController {
   setPanelOpen(open: boolean): void {
     this.panelOpen = open;
     if (!open) {
-      // Reset the request latch so reopening a panel whose structure changed
+      // Reset the request latches so reopening a panel whose structure changed
       // while it was closed asks again — but nothing is computed until then.
       this.descriptorsRequestedFor = null;
+      this.predictionsRequestedFor = null;
     }
     this.renderPanel();
   }
@@ -171,6 +213,112 @@ export class MoleculeController {
       this.error = null;
       this.renderPanel();
     });
+  }
+
+  /**
+   * Computes an overlay, but only if it is switched on.
+   *
+   * This is the enforcement point for the PRD's rule that a disabled overlay is
+   * not merely hidden but never calculated. Callers may invoke this freely — on
+   * a toggle, on a new structure, on a re-render — and it stays free until
+   * somebody actually wants to see the answer.
+   */
+  requestOverlay(kind: OverlayKind): void {
+    const key = this.analysis?.canonicalSmiles;
+    if (!this.ports.overlayEnabled?.(kind)) return;
+    if (!key || !this.analysis?.valid) return;
+    if (this.overlayRequestedFor[kind] === key) return;
+    this.overlayRequestedFor[kind] = key;
+
+    const entry = this.cache.get(key);
+    const cached = kind === 'bondAngles' ? entry?.bondAngles : entry?.vsepr;
+    if (cached) {
+      this.emitOverlay(kind, cached);
+      return;
+    }
+
+    // Bond angles are measured off a conformer, so they need the solved
+    // geometry rather than the graph the user drew. VSEPR is connectivity-only
+    // and takes whichever form is current.
+    const input =
+      kind === 'bondAngles' && entry?.conformer
+        ? { molblock: entry.conformer.molblock, addHs: false }
+        : this.currentInput();
+
+    const generation = this.generation;
+    const pending =
+      kind === 'bondAngles' ? this.ports.chem.angles(input) : this.ports.chem.vsepr(input);
+
+    void pending.then((result) => {
+      if (generation !== this.generation) return;
+      if (!result.ok) {
+        // An overlay that cannot be computed must not take the molecule off
+        // screen. Report it and leave the structure alone.
+        this.overlayRequestedFor[kind] = null;
+        this.error = result.error;
+        this.renderPanel();
+        return;
+      }
+      if (kind === 'bondAngles') {
+        this.remember(key, { bondAngles: result.value as BondAngles });
+      } else {
+        this.remember(key, { vsepr: result.value as VseprShapes });
+      }
+      this.emitOverlay(kind, result.value);
+    });
+  }
+
+  /**
+   * Called when the user flips an overlay. Turning one off clears what is drawn
+   * without discarding the cached result, so turning it back on is free.
+   */
+  overlayChanged(kind: OverlayKind): void {
+    if (this.ports.overlayEnabled?.(kind)) {
+      this.requestOverlay(kind);
+      return;
+    }
+    this.overlayRequestedFor[kind] = null;
+    this.emitOverlay(kind, null);
+  }
+
+  /**
+   * Fetches the modelled values for the estimated tier. Same latch and cache
+   * discipline as descriptors: a closed panel predicts nothing.
+   */
+  requestPredictions(): void {
+    const key = this.analysis?.canonicalSmiles;
+    if (!this.panelOpen || !key || !this.analysis?.valid) return;
+    if (this.predictionsRequestedFor === key) return;
+    this.predictionsRequestedFor = key;
+
+    const cached = this.cache.get(key)?.predictions;
+    if (cached) {
+      this.predictions = cached;
+      this.renderPanel();
+      return;
+    }
+    const generation = this.generation;
+    void this.ports.chem.predict(this.currentInput()).then((result) => {
+      if (generation !== this.generation) return;
+      if (!result.ok) {
+        // A failed prediction leaves the tier empty rather than guessing.
+        this.predictionsRequestedFor = null;
+        this.predictions = null;
+        this.renderPanel();
+        return;
+      }
+      this.remember(key, { predictions: result.value });
+      this.predictions = result.value;
+      this.renderPanel();
+    });
+  }
+
+  private emitOverlay(kind: OverlayKind, value: BondAngles | VseprShapes | null): void {
+    if (kind === 'bondAngles') {
+      this.ports.renderOverlay?.({ kind: 'bondAngles', value: value as BondAngles | null });
+    } else {
+      this.ports.renderOverlay?.({ kind: 'vsepr', value: value as VseprShapes | null });
+    }
   }
 
   togglePin(key: string): void {
@@ -253,7 +401,11 @@ export class MoleculeController {
     const entry = key ? this.cache.get(key) : undefined;
     this.identity = entry && 'identity' in entry ? entry.identity : undefined;
     this.descriptors = entry?.descriptors ?? null;
+    this.predictions = entry?.predictions;
     this.descriptorsRequestedFor = null;
+    this.predictionsRequestedFor = null;
+    this.overlayRequestedFor.bondAngles = null;
+    this.overlayRequestedFor.vsepr = null;
     this.renderStrip();
     this.renderPanel();
 
@@ -265,7 +417,13 @@ export class MoleculeController {
 
     await this.showGeometry(input, key, generation);
     if (generation !== this.generation) return;
-    if (this.panelOpen) this.requestDescriptors();
+    if (this.panelOpen) {
+      this.requestDescriptors();
+      this.requestPredictions();
+    }
+    // Both are no-ops unless their overlay is switched on.
+    this.requestOverlay('bondAngles');
+    this.requestOverlay('vsepr');
     if (key) void this.identifyOnce(key, generation);
   }
 
@@ -276,7 +434,9 @@ export class MoleculeController {
   ): Promise<void> {
     const cached = key ? this.cache.get(key)?.conformer : undefined;
     if (cached) {
-      await this.display(cached.molblock);
+      // A cache hit is the outcome the lazy-generation rule exists to produce,
+      // so it deliberately does not count as a solve.
+      await this.display(cached.molblock, key);
       return;
     }
 
@@ -285,6 +445,7 @@ export class MoleculeController {
     const solved = await this.ports.chem.conformer(input);
     if (generation !== this.generation) return;
     this.busy = false;
+    this.ports.metrics?.recordConformerSolve();
 
     if (!solved.ok) {
       this.error = solved.error;
@@ -293,14 +454,15 @@ export class MoleculeController {
       return;
     }
     if (key) this.remember(key, { conformer: solved.value });
-    await this.display(solved.value.molblock);
+    await this.display(solved.value.molblock, key);
     this.renderStrip();
   }
 
-  private async display(molblock: string): Promise<void> {
+  private async display(molblock: string, key: string | null): Promise<void> {
     try {
       await this.ports.showStructure(molblock);
       this.displayed = true;
+      this.ports.metrics?.recordStructureViewed(key);
     } catch (cause) {
       this.error = `could not render the structure: ${
         cause instanceof Error ? cause.message : String(cause)
@@ -366,6 +528,12 @@ export class MoleculeController {
     this.error = null;
     this.busy = false;
     this.descriptorsRequestedFor = null;
+    this.predictionsRequestedFor = null;
+    this.predictions = undefined;
+    this.overlayRequestedFor.bondAngles = null;
+    this.overlayRequestedFor.vsepr = null;
+    this.emitOverlay('bondAngles', null);
+    this.emitOverlay('vsepr', null);
     if (this.displayed) {
       this.ports.clearStructure();
       this.displayed = false;
@@ -392,6 +560,7 @@ export class MoleculeController {
       analysis: this.analysis,
       error: this.error,
       pinned: this.pinned,
+      predictions: this.predictions,
     });
   }
 }

@@ -2,7 +2,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { PropertyPanel, type PanelState, type PropertyPanelHandlers } from '../src/panel/property-panel';
-import type { ComputedDescriptors, Identity } from '../src/shared/protocol';
+import type { ComputedDescriptors, Identity, Predictions } from '../src/shared/protocol';
 
 describe('PropertyPanel', () => {
   let container: HTMLElement;
@@ -227,11 +227,88 @@ describe('PropertyPanel', () => {
 
     panel.render(state);
 
+    // Nothing has been asked for yet, so the tier says so rather than
+    // implying the structure has no estimate.
     const estimatedSection = container.querySelector('[data-section="estimated"]');
     const message = estimatedSection?.querySelector('.property-panel-message');
-    expect(message?.textContent).toContain('No prediction model ships in the MVP');
-    expect(message?.textContent).not.toContain('°C');
-    expect(message?.textContent).not.toMatch(/\d+/);
+    expect(message?.textContent).toContain('Estimating');
+  });
+
+  describe('estimated tier', () => {
+    const estimateState = (predictions: PanelState['predictions']): PanelState => ({
+      open: true,
+      descriptors: null,
+      identity: null,
+      analysis: null,
+      error: null,
+      pinned: [],
+      predictions,
+    });
+
+    const applicable: Predictions = {
+      meltingPointC: {
+        applicable: true,
+        low: 40,
+        high: 120,
+        uncertainty: 40,
+        model: 'Joback group contribution',
+        reason: null,
+      },
+    };
+
+    it('renders an applicable estimate as a range, never a point value', () => {
+      panel.render(estimateState(applicable));
+
+      const section = container.querySelector('[data-section="estimated"]');
+      const value = section?.querySelector('.property-panel-row-value')?.textContent ?? '';
+
+      // The width of the band IS the statement of confidence. A midpoint would
+      // be the one presentation the honesty contract forbids.
+      expect(value).toContain('40');
+      expect(value).toContain('120');
+      expect(value).toMatch(/–|-/);
+      expect(value).toContain('°C');
+    });
+
+    it('names the model and its error alongside the range', () => {
+      panel.render(estimateState(applicable));
+
+      const attribution = container.querySelector('.property-panel-attribution')?.textContent ?? '';
+      expect(attribution).toContain('Joback');
+      expect(attribution).toContain('40');
+    });
+
+    it('states why the model declined rather than showing an empty row', () => {
+      panel.render(
+        estimateState({
+          meltingPointC: {
+            applicable: false,
+            low: null,
+            high: null,
+            uncertainty: null,
+            model: 'Joback group contribution',
+            reason: 'contains a metal atom',
+          },
+        }),
+      );
+
+      const section = container.querySelector('[data-section="estimated"]');
+      const text = section?.textContent ?? '';
+      // A refusal a learner can read teaches something; a blank row teaches
+      // nothing and reads as a bug.
+      expect(text).toContain('contains a metal atom');
+      expect(section?.querySelector('.property-panel-row-value')).toBeNull();
+    });
+
+    it('keeps the estimate out of the computed section', () => {
+      panel.render(estimateState(applicable));
+
+      const computed = container.querySelector('[data-section="computed"]');
+      expect(computed?.textContent ?? '').not.toContain('Melting point');
+
+      const row = container.querySelector('[data-key="meltingPointC"]');
+      expect(row?.closest('[data-section="estimated"]')).not.toBeNull();
+    });
   });
 
   it('estimated section contains no numeric value', () => {

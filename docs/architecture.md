@@ -179,13 +179,100 @@ class PropertyPanel   { constructor(el: HTMLElement); render(state: PanelState):
 ```
 Three sections, and a value may never appear in the wrong one: **computed**
 (exact RDKit), **retrieved** (PubChem, with attribution), **estimated** (range
-only, never a point). No prediction model ships in the MVP, so the estimated
-section renders an explicit empty state rather than a fabricated number.
+only, never a point). Melting point appears in the estimated section as a range
+(Joback group contribution, ±40 °C uncertainty), never as a single value. The width
+of the band is the honest signal; where the model is confident the band narrows,
+where it is not the band widens until it visibly stops being useful.
+
+### `src/overlays/overlay-state.ts`
+
+```ts
+interface OverlayState { readonly bondAngles: boolean; readonly vsepr: boolean }
+type OverlayKind = keyof OverlayState
+class Overlays {
+  constructor(store?: OverlayStore)
+  get state(): OverlayState
+  isOn(kind: OverlayKind): boolean
+  toggle(kind: OverlayKind): OverlayState
+  set(kind: OverlayKind, enabled: boolean): OverlayState
+  hydrate(persisted: Partial<OverlayState> | null): OverlayState
+}
+```
+Off by default, deliberately. Persisted state survives a relaunch. An overlay that is off
+is not computed, so the default view is also the cheapest view. Only bond angles and VSEPR
+classification are currently toggleable; either can be pinned to the viewing screen.
+
+### `src/metrics/collector.ts`
+
+```ts
+interface MetricsSnapshot {
+  readonly gestureP95Ms: number       // p95 of gesture pipeline latency
+  readonly gestureFps: number
+  readonly renderFps: number
+  readonly conformerSolves: number    // count of 3D solves actually run
+  readonly distinctStructuresViewed: number
+  readonly lazyGenerationHeld: boolean  // solves ≤ views, i.e. no wasted work
+  readonly timeToFirstMoleculeMs: number | null
+  readonly gestureFrames: number
+}
+class MetricsCollector {
+  constructor(options: MetricsOptions)
+  markAppStart(): void
+  recordGestureFrame(latencyMs: number): void
+  recordRenderFrame(fps: number): void
+  recordConformerSolve(smiles: string): void
+  recordStructureViewed(smiles: string): void
+  snapshot(): MetricsSnapshot
+}
+```
+Instrumentation for the metrics table in the PRD. The rolling window for p95 is
+configurable; clock is injected so tests drive time. Keeps a set of viewed SMILES
+and a solve counter to detect lazy-generation rule violations: if solves > views,
+work was computed nobody saw.
+
+### `src/viewer/representation.ts`
+
+```ts
+type Representation = 'ballAndStick' | 'spaceFilling' | 'wireframe'
+class RepresentationToggle {
+  current: Representation
+  toggle(): Representation
+  set(rep: Representation): Representation
+}
+```
+Viewer rendering style, settable and persisted. NGL supports all three.
+
+### `src/formula/parse.ts`
+
+```ts
+function parseFormula(input: string): { formula: string; error: string | null }
+```
+Parses user input: handles Unicode subscripts, nested groups (e.g. `Ca(OH)₂`), and
+returns Hill notation (C first, then H, then alphabetical). Returns `{ formula, error }`
+so validation can be visual without throwing.
+
+### `src/isomers/switcher.ts`
+
+```ts
+interface IsomerMetadata { cid: number; title: string | null; formula: string | null; smiles: string | null; molecularWeight: number | null }
+class IsomerSwitcher {
+  setIsomers(list: readonly IsomerMetadata[]): void
+  select(cid: number): { smiles: string; metadata: IsomerMetadata } | null
+  current(): IsomerMetadata | null
+  readonly all: readonly IsomerMetadata[]
+}
+```
+Renders the isomer list metadata only (no 3D conformer) until a specific isomer is
+selected, which triggers a conformer solve via the controller. Implements lazy
+generation: a formula returning 40 known compounds costs no sidecar work until the
+user picks one to view.
 
 ## Sidecar ops
 
 `sidecar/moleql_sidecar/` — line-delimited JSON on stdin/stdout, one request per
 line. No batch op, deliberately: having one invites eager precomputation.
+
+PROTOCOL_VERSION = 2.
 
 | op | request | response |
 |---|---|---|
@@ -193,6 +280,10 @@ line. No batch op, deliberately: having one invites eager precomputation.
 | `analyze` | `molblock` or `smiles`, `addHs` | `valid`, `reason`, `problemType`, `formula`, `canonicalSmiles`, `molecularWeight`, `atomCount`, `bondCount` |
 | `conformer` | `molblock` or `smiles`, `addHs` | `molblock` (3D), `atoms`, `forcefield`, `fragments` |
 | `descriptors` | `molblock` or `smiles`, `addHs` | the `ComputedDescriptors` fields |
+| `angles` | `molblock` or `smiles`, `addHs` | `angles` array: each element has `center` (atom index), `a` (neighbour index), `b` (neighbour index), `degrees` (float) |
+| `vsepr` | `molblock` or `smiles`, `addHs` | `centres` array: each element has `atomIndex`, `symbol`, `applicable` (boolean), `shape` (string or null), `stericNumber`, `bondedAtoms`, `lonePairs`, `reason` (string or null). Shape is null and reason is present when not applicable (transition metal, aromatic, lone-pair arithmetic invalid). |
+| `stereo` | `molblock` or `smiles`, `addHs`, optional `compareTo` (SMILES) | `inchi`, `inchiKey`, `layers` (object with connectivity/tetrahedral/mirror/stereo InChI components), `skeleton`, `chiralCentres` (array of `atomIndex` and `label` for R/S), `doubleBondStereo` (array of `bondIndex` and E/Z label), `relation` (only if compareTo given; one of identical/constitutional/enantiomers/diastereomers/unrelated) |
+| `predict` | `molblock` or `smiles`, `addHs` | `meltingPointC` (an `Estimate` object: `applicable` boolean, `low`/`high` in °C or null, `uncertainty`, `model` string, `reason` string or null) |
 
 Rules the Python side enforces:
 
@@ -206,14 +297,32 @@ Rules the Python side enforces:
 - **Disconnected fragments each get embedded**, then translated apart, so a
   half-built scene does not collapse into overlapping atoms.
 - MMFF94 where parameterized, UFF otherwise, and the choice is reported.
+- **VSEPR shape naming is honest about scope.** Transition metals, aromatic atoms,
+  and centres whose lone-pair arithmetic does not work return `applicable: false`
+  with a specific reason, never a confident wrong shape. VSEPR only applies to
+  main-group elements.
+- **Melting-point prediction is a range, never a point.** The Joback group
+  contribution method returns `low` and `high` values with `uncertainty: 40` (°C),
+  which is the published RMSE of the method. Molecules containing unmatched functional
+  groups, metals, or ions return `applicable: false`.
+- **Stereo classification uses RDKit's own structures.** R/S labels come from
+  `AssignCIPLabels`; E/Z labels come from bond stereo descriptors; isomer relations
+  are computed by comparing InChI layers (connectivity, tetrahedral stereo, mirror,
+  stereo) to distinguish constitutional from stereoisomers and enantiomers from
+  diastereomers.
 
 ## Testing
 
-- `tests/*.test.ts` (vitest) covers the pure logic: graph operations, MOL block
-  serialization, landmark geometry, the gesture state machine, the auto-rotate
-  clock, the PubChem cache and rate limiter, prefs validation.
-- `sidecar/tests/` (pytest) covers the chemistry ops, including water from three
-  explicitly placed atoms, a nitrogen with five bonds returning a readable
-  reason, and fragment separation.
-- Electron windowing, NGL rendering, and live webcam capture are not unit
-  tested; they are covered by `npm start` and the spike's measured numbers.
+- `tests/*.test.ts` (vitest, 22 files, 387 tests) covers the pure logic: graph operations, MOL block
+  serialization, landmark geometry, the gesture state machine, gesture precision against synthetic
+  fixture geometry, the auto-rotate clock, the PubChem cache and rate limiter, metrics collection,
+  prefs validation, formula search, and isomer classification.
+- `sidecar/tests/` (pytest, 53 tests) covers the chemistry ops: analyze, conformer, descriptors,
+  angles, VSEPR classification (including refusals), stereo classification and isomer relations,
+  and Joback melting-point prediction. Includes water from three explicitly placed atoms, invalid
+  structures with readable reasons, fragment separation, and coverage of edge cases (aromatics,
+  transition metals, charged molecules).
+- `npm run test:live` (network-enabled, excluded from `npm test`) hits PubChem to measure formula
+  search identification hit rate. Last verified: 98/100 compounds identified (98%).
+- Electron windowing, NGL rendering, and live webcam capture are not unit tested; they are covered
+  by `npm start` and the spike's measured gesture numbers.

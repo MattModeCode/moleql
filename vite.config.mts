@@ -22,6 +22,7 @@ export default defineConfig({
   test: {
     root: '.',
     include: ['tests/**/*.test.ts'],
+    exclude: ['tests/live/**/*.test.ts'],
     environment: 'node',
     coverage: {
       include: ['src/**/*.ts'],

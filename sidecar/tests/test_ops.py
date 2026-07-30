@@ -15,7 +15,7 @@ class TestPing:
         result = op_ping()
         assert result["ok"] is True
         assert "rdkitVersion" in result
-        assert result["protocolVersion"] == 1
+        assert result["protocolVersion"] == 2
 
 
 class TestAnalyze:

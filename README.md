@@ -11,10 +11,11 @@ why it is bent. No headset, no research-grade tooling, no account.
 
 ## Status
 
-MVP: PRD phases 0–7 are complete. The chemistry, the builder, the viewer, the
-honest property panel, and the three pose-gated gestures all work end to end.
-Phase 8 (a usability test with real learners) is next, and it is the phase that
-decides whether the core hypothesis holds.
+MVP: PRD phases 0–7, 9–11 are complete. The chemistry, the builder, the viewer,
+the honest property panel, the three pose-gated gestures, geometry overlays (bond
+angles and VSEPR shapes), formula search with isomer classification, and melting
+point prediction all work end to end. Phase 8 (a usability test with n≥5 real
+learners) is the open gate on the core hypothesis, and remains the next priority.
 
 Requirements and the reasoning behind every decision live in
 [`.claude/PRPs/prds/moleql.prd.md`](.claude/PRPs/prds/moleql.prd.md). How the code
@@ -53,7 +54,7 @@ values may never cross between:
 |---|---|
 | Computed | Exact RDKit descriptors — MW, LogP, TPSA, H-bond donors/acceptors, rotatable bonds, formal charge, aromatic rings |
 | Retrieved | PubChem name, IUPAC name, synonyms, CID, with attribution and a link |
-| Estimated | Deliberately empty. No prediction model ships yet, and a fabricated number here would be the one presentation that misleads |
+| Estimated | Melting point via Joback group contribution, displayed as a range (±40 °C) whose width reflects model uncertainty, never as a point value |
 
 Any computed row can be pinned, and pins survive a relaunch.
 
@@ -79,13 +80,19 @@ threshold.
   camera denied, missing, or switched off. Gestures are opt-in per session and
   never auto-start.
 - **PubChem needs the network.** Offline, you keep every computed value and lose
-  only the compound's name. No local compound dataset ships yet.
-- **No melting point.** The PRD wants it as an uncertainty range; no model ships
-  in this MVP, so the estimated tier is empty rather than invented.
-- **Gesture fatigue is unmeasured.** Every number above comes from short
-  deliberate testing, not a study-length session.
-- **Bond angles, VSEPR labels, formula search, isomers, and proteins** are later
-  phases, deliberately.
+  only the compound's name and formula search. No local compound dataset ships yet.
+- **The melting-point band is wide (±40 °C)**, which is the published error of the
+  Joback group contribution method. This is honest, not a placeholder. Confidence is
+  communicated through range width, not through model confidence scores.
+- **Gesture fatigue is unmeasured.** Every gesture metric comes from short deliberate
+  testing, not a study-length session. The MediaPipe hand-landmark quality and
+  real-hand ergonomics remain unvalidated until Phase 8 usability testing.
+- **Gesture-precision testing is classifier validation only**, not end-to-end latency
+  or real-hand comfort. We test that the classifier detects intended poses correctly
+  given synthetic landmark geometry. We do not test MediaPipe's landmark quality,
+  end-to-end latency under real hands, or whether gesture fatigue sets in mid-session.
+- **Proteins, constitutional isomer subtypes (chain/positional/functional), and
+  exhaustive stereoisomer enumeration** are later phases, deliberately.
 
 ## Development
 
