@@ -367,11 +367,11 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 | 0 | Gesture spike | Throwaway prototype: webcam → landmarks → orbiting a cube. Answer "does this feel good?" | **complete** | with 1 | - | `spikes/gesture/` |
 | 1 | Chemistry spike | Throwaway: Electron + Python/RDKit sidecar. SMILES in, 3D coords + descriptors + sanitization out. Verify RDKit.js 3D claim | **complete** | with 0 | - | `spikes/chemistry/` |
 | 2 | Decision gate | Review both spikes. Confirm or kill gestures; confirm sidecar vs WASM; confirm Electron vs Tauri | **complete** | - | 0, 1 | see Decision Gate Outcome |
-| 3 | App shell + viewer | Electron shell, NGL viewer, full mouse camera control, load a preset molecule. No building, no gestures | pending | - | 2 | - |
-| 4 | Builder UI | Periodic table palette, atom placement, bonding, molecular graph model | pending | with 5 | 3 | - |
-| 5 | Chemistry integration | Productionized sidecar: geometry solve, valence validation, descriptors, PubChem lookup + cache | pending | with 4 | 3 | - |
-| 6 | Property panel | Three-section honest display: computed / retrieved / estimated | pending | - | 5 | - |
-| 7 | Gesture layer | One tuned gesture, clutch design, smoothing, latency instrumentation, camera-denied path | pending | - | 4, 6 | - |
+| 3 | App shell + viewer | Electron shell, NGL viewer, full mouse camera control, load a preset molecule. No building, no gestures | **complete** | - | 2 | `docs/architecture.md` |
+| 4 | Builder UI | Periodic table palette, atom placement, bonding, molecular graph model | **complete** | with 5 | 3 | `docs/architecture.md` |
+| 5 | Chemistry integration | Productionized sidecar: geometry solve, valence validation, descriptors, PubChem lookup + cache | **complete** | with 4 | 3 | `docs/architecture.md` |
+| 6 | Property panel | Three-section honest display: computed / retrieved / estimated | **complete** | - | 5 | `docs/architecture.md` |
+| 7 | Gesture layer | Three pose-gated gestures ported from the Phase 0 spike, smoothing, latency instrumentation, camera-denied path | **complete** | - | 4, 6 | `docs/architecture.md` |
 | 8 | Usability test | n≥5 first-time users against the metrics table. **Validate or kill the core hypothesis** | pending | - | 7 | - |
 | 9 | Playground polish | Duplicate molecules, save/load, presets, representation toggle | pending | - | 8 | - |
 | 10 | Geometry overlays | Bond angle display toggle; VSEPR shape naming for main-group centres with "not applicable" detection | pending | with 11 | 8 | - |
