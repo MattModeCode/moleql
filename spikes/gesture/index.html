@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>MoleQL Phase 0 — gesture spike</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0b0d10; color: #e6e8eb;
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: grid; grid-template-columns: 1fr 340px; height: 100vh;
+  }
+  #stage { position: relative; overflow: hidden; }
+  #scene { width: 100%; height: 100%; display: block; }
+  #cam, #overlay {
+    position: absolute; right: 12px; bottom: 12px; width: 240px;
+    transform: scaleX(-1); border-radius: 8px;
+  }
+  #cam { opacity: .82; border: 1px solid #2a2f36; }
+  #overlay { pointer-events: none; }
+  aside { background: #11141a; border-left: 1px solid #232830; padding: 16px; overflow-y: auto; }
+  h2 { font-size: 11px; margin: 18px 0 6px; letter-spacing: .08em; text-transform: uppercase; color: #5d6672; }
+  .big { font-size: 26px; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; padding: 3px 0; border-bottom: 1px solid #1a1e25; }
+  .row span:last-child { color: #9fb4cc; font-variant-numeric: tabular-nums; }
+  .active { color: #4ade80 !important; }
+  .bad { color: #f87171 !important; }
+  button {
+    background: #1d232c; color: #e6e8eb; border: 1px solid #2f3742;
+    padding: 7px 12px; border-radius: 6px; cursor: pointer; font: inherit; margin: 2px 2px 2px 0;
+  }
+  button:hover { background: #262e39; }
+  #status { padding: 8px 10px; background: #16323f; border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
+  code { color: #7dd3fc; }
+  .hint { color: #7d8794; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="scene"></canvas>
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<aside>
+  <div id="status">Click <b>Start camera</b>. Nothing leaves this machine.</div>
+  <button id="start">Start camera</button>
+  <button id="reset">Reset cube</button>
+  <button id="idle">Start 60s idle test</button>
+
+  <h2>Active gesture</h2>
+  <div class="big" id="gesture">—</div>
+
+  <h2>Performance</h2>
+  <div class="row"><span>FPS</span><span id="fps">—</span></div>
+  <div class="row"><span>Inference</span><span id="inf">—</span></div>
+  <div class="row"><span>End-to-end p50</span><span id="p50">—</span></div>
+  <div class="row"><span>End-to-end p95</span><span id="p95">—</span></div>
+  <div class="row"><span>Budget (&lt;80ms p95)</span><span id="budget">—</span></div>
+
+  <h2>Gesture activations</h2>
+  <div class="row"><span>Pinch-drag</span><span id="c-pinch">0</span></div>
+  <div class="row"><span>Zoom</span><span id="c-zoom">0</span></div>
+  <div class="row"><span>Palm rotate</span><span id="c-palm">0</span></div>
+  <div class="row"><span>Swipe spin</span><span id="c-swipe">0</span></div>
+
+  <h2>Idle false positives</h2>
+  <div class="row"><span>Test state</span><span id="idle-state">not run</span></div>
+  <div class="row"><span>Elapsed</span><span id="idle-time">—</span></div>
+  <div class="row"><span>False fires</span><span id="idle-fp">—</span></div>
+  <div class="row"><span>Budget (&le;1/60s)</span><span id="idle-verdict">—</span></div>
+
+  <h2>Signals</h2>
+  <div class="row"><span>Hands</span><span id="hands">0</span></div>
+  <div class="row"><span>Pinch dist (norm)</span><span id="d-pinch">—</span></div>
+  <div class="row"><span>Swipe speed</span><span id="d-swipe">—</span></div>
+
+  <h2>How to test</h2>
+  <div class="hint">
+    <p><b>Pinch-drag:</b> thumb to index+middle, then move — cube translates.</p>
+    <p><b>Zoom:</b> both hands, move apart/together.</p>
+    <p><b>Palm rotate:</b> open palm, hold still <code>350ms</code> to engage, then tilt.</p>
+    <p><b>Swipe:</b> fingers extended, flick sideways fast.</p>
+    <p>Idle test: hands visible and resting, <b>not</b> gesturing.</p>
+  </div>
+</aside>
+
+<script type="module">
+import * as THREE from 'https://esm.sh/three@0.169.0';
+import { HandLandmarker, FilesetResolver } from 'https://esm.sh/@mediapipe/tasks-vision@0.10.18';
+
+// ---------- 3D scene: a cube stands in for the molecule ----------
+const sceneCanvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas: sceneCanvas, antialias: true });
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d10);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+camera.position.z = 5;
+
+const cube = new THREE.Mesh(
+  new THREE.BoxGeometry(1.4, 1.4, 1.4),
+  new THREE.MeshStandardMaterial({ color: 0x4c9be8, roughness: 0.35, metalness: 0.1 })
+);
+cube.add(new THREE.LineSegments(
+  new THREE.EdgesGeometry(cube.geometry),
+  new THREE.LineBasicMaterial({ color: 0x9fd0ff })
+));
+scene.add(cube, new THREE.AmbientLight(0xffffff, 0.55));
+const key = new THREE.DirectionalLight(0xffffff, 1.1);
+key.position.set(3, 4, 5);
+scene.add(key);
+
+function resize() {
+  const { clientWidth: w, clientHeight: h } = sceneCanvas.parentElement;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(sceneCanvas.parentElement);
+resize();
+
+let spinVelocity = 0; // swipe imparts angular impulse, then decays
+
+// ---------- landmark helpers ----------
+const L = { WRIST: 0, THUMB: 4, INDEX: 8, MIDDLE: 12, INDEX_MCP: 5, MIDDLE_MCP: 9, PINKY_MCP: 17 };
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0));
+// Hand span normalizes thresholds so they hold at any distance from the camera.
+const handSpan = (lm) => dist(lm[L.WRIST], lm[L.MIDDLE_MCP]) || 1e-6;
+const centroid = (lm) => ({
+  x: lm.reduce((s, p) => s + p.x, 0) / lm.length,
+  y: lm.reduce((s, p) => s + p.y, 0) / lm.length,
+});
+
+function palmNormal(lm) {
+  const o = lm[L.WRIST], a = lm[L.INDEX_MCP], b = lm[L.PINKY_MCP];
+  const u = { x: a.x - o.x, y: a.y - o.y, z: (a.z ?? 0) - (o.z ?? 0) };
+  const v = { x: b.x - o.x, y: b.y - o.y, z: (b.z ?? 0) - (o.z ?? 0) };
+  const n = { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
+  const m = Math.hypot(n.x, n.y, n.z) || 1e-6;
+  return { x: n.x / m, y: n.y / m, z: n.z / m };
+}
+
+const isPinching = (lm) => {
+  const s = handSpan(lm);
+  return dist(lm[L.THUMB], lm[L.INDEX]) / s < 0.55 && dist(lm[L.THUMB], lm[L.MIDDLE]) / s < 0.75;
+};
+
+const fingersExtended = (lm) =>
+  dist(lm[L.INDEX], lm[L.WRIST]) / handSpan(lm) > 1.7 &&
+  dist(lm[L.MIDDLE], lm[L.WRIST]) / handSpan(lm) > 1.7;
+
+const ALPHA = 0.5; // exponential moving average, per the PRD
+const ema = (prev, next) => (prev == null ? next : prev + ALPHA * (next - prev));
+
+// ---------- gesture state machine with strict arbitration ----------
+// Priority: zoom > pinch > swipe > palm-rotate. An engaged gesture holds until
+// its OWN release condition; switching passes through neutral.
+const PALM_DWELL_MS = 350;  // explicit engage — an idle open hand looks identical
+const SWIPE_SPEED = 1.6;    // hand-spans per second
+const state = {
+  active: null,
+  counts: { pinch: 0, zoom: 0, palm: 0, swipe: 0 },
+  prevPinchC: null, prevZoomDist: null, prevNormal: null,
+  prevCx: null, cxVel: null, palmStillSince: null, lastT: null,
+};
+
+function classify(hands, dt) {
+  // --- zoom: two hands, unambiguous, wins outright ---
+  if (hands.length >= 2) {
+    const d = dist(centroid(hands[0]), centroid(hands[1]));
+    if (state.active !== 'zoom') {
+      state.active = 'zoom'; state.counts.zoom++;
+    } else if (state.prevZoomDist != null) {
+      camera.position.z = THREE.MathUtils.clamp(
+        camera.position.z - (d - state.prevZoomDist) * 14, 2, 14);
+    }
+    state.prevZoomDist = d;
+    return 'zoom';
+  }
+  state.prevZoomDist = null;
+  if (state.active === 'zoom') state.active = null; // released: second hand gone
+
+  if (!hands.length) {
+    state.active = null; state.palmStillSince = null; state.prevCx = null;
+    return null;
+  }
+
+  const lm = hands[0];
+  const span = handSpan(lm);
+  const c = centroid(lm);
+
+  // --- pinch-drag: explicit pose, holds until released ---
+  if (isPinching(lm)) {
+    if (state.active !== 'pinch') { state.active = 'pinch'; state.counts.pinch++; }
+    else if (state.prevPinchC) {
+      cube.position.x += (c.x - state.prevPinchC.x) * -9; // preview is mirrored
+      cube.position.y += (c.y - state.prevPinchC.y) * -9;
+    }
+    state.prevPinchC = c;
+    state.palmStillSince = null;
+    return 'pinch';
+  }
+  state.prevPinchC = null;
+  if (state.active === 'pinch') state.active = null;
+
+  // --- swipe: velocity-gated, needs extended fingers (which excludes a pinch) ---
+  const vx = state.prevCx == null ? 0 : (c.x - state.prevCx) / span / Math.max(dt, 1e-3);
+  state.cxVel = ema(state.cxVel, vx);
+  state.prevCx = c.x;
+  if (state.active !== 'palm' && fingersExtended(lm) && Math.abs(state.cxVel) > SWIPE_SPEED) {
+    if (state.active !== 'swipe') { state.active = 'swipe'; state.counts.swipe++; }
+    spinVelocity = THREE.MathUtils.clamp(-state.cxVel * 0.055, -0.5, 0.5); // proportional to speed
+    state.palmStillSince = null;
+    return 'swipe';
+  }
+  if (state.active === 'swipe' && Math.abs(state.cxVel) < SWIPE_SPEED * 0.4) state.active = null;
+  if (state.active === 'swipe') return 'swipe';
+
+  // --- palm rotate: the fallback, and the hard clutch ---
+  const n = palmNormal(lm);
+  const still = state.prevNormal
+    ? Math.abs(n.x - state.prevNormal.x) + Math.abs(n.y - state.prevNormal.y) < 0.045
+    : false;
+  if (still) state.palmStillSince ??= performance.now();
+  else if (state.active !== 'palm') state.palmStillSince = null;
+
+  const engaged = state.palmStillSince && performance.now() - state.palmStillSince > PALM_DWELL_MS;
+  if (engaged || state.active === 'palm') {
+    if (state.active !== 'palm') { state.active = 'palm'; state.counts.palm++; }
+    if (state.prevNormal) {
+      cube.rotation.y += (n.x - state.prevNormal.x) * 3.4;
+      cube.rotation.x += (n.y - state.prevNormal.y) * 3.4;
+    }
+    state.prevNormal = n;
+    return 'palm';
+  }
+  state.prevNormal = n;
+  return null;
+}
+
+// ---------- instrumentation ----------
+const lat = [];
+const pct = (arr, p) => {
+  if (!arr.length) return NaN;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
+};
+let frames = 0, fpsT = performance.now(), fps = 0;
+const idleTest = { running: false, start: 0, fp: 0 };
+const $ = (id) => document.getElementById(id);
+
+// ---------- main loop ----------
+let landmarker = null, running = false;
+const video = document.getElementById('cam');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+
+async function start() {
+  $('status').textContent = 'Loading model…';
+  const fileset = await FilesetResolver.forVisionTasks(
+    'https://esm.sh/@mediapipe/tasks-vision@0.10.18/wasm'
+  );
+  landmarker = await HandLandmarker.createFromOptions(fileset, {
+    baseOptions: {
+      modelAssetPath:
+        'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+      delegate: 'GPU',
+    },
+    runningMode: 'VIDEO',
+    numHands: 2,
+  });
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: 640, height: 480, frameRate: { ideal: 30 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+  overlay.width = 240;
+  overlay.height = 240 * (video.videoHeight / video.videoWidth);
+  $('status').textContent = 'Running — frames stay on this machine.';
+  running = true;
+  loop();
+}
+
+function loop() {
+  if (!running) return;
+  const t0 = performance.now();
+  const res = landmarker.detectForVideo(video, t0);
+  const tInf = performance.now();
+
+  const dt = state.lastT ? (t0 - state.lastT) / 1000 : 0.033;
+  state.lastT = t0;
+  const hands = res.landmarks ?? [];
+  const g = classify(hands, dt);
+
+  cube.rotation.y += spinVelocity; // swipe impulse decays
+  spinVelocity *= 0.94;
+  renderer.render(scene, camera);
+
+  const t1 = performance.now();
+  lat.push(t1 - t0);
+  if (lat.length > 300) lat.shift();
+
+  if (idleTest.running) {
+    if (g) idleTest.fp++;
+    const el = (performance.now() - idleTest.start) / 1000;
+    $('idle-time').textContent = el.toFixed(1) + ' s';
+    $('idle-fp').textContent = idleTest.fp;
+    if (el >= 60) {
+      idleTest.running = false;
+      $('idle-state').textContent = 'complete';
+      const ok = idleTest.fp <= 1;
+      $('idle-verdict').textContent = ok ? 'PASS' : 'FAIL';
+      $('idle-verdict').className = ok ? 'active' : 'bad';
+    }
+  }
+
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  octx.fillStyle = g ? '#4ade80' : '#7dd3fc';
+  for (const lm of hands) {
+    for (const p of lm) {
+      octx.beginPath();
+      octx.arc(p.x * overlay.width, p.y * overlay.height, 2.5, 0, 6.283);
+      octx.fill();
+    }
+  }
+
+  frames++;
+  if (t1 - fpsT > 500) { fps = (frames * 1000) / (t1 - fpsT); frames = 0; fpsT = t1; }
+  $('fps').textContent = fps.toFixed(1);
+  $('inf').textContent = (tInf - t0).toFixed(1) + ' ms';
+  const p50 = pct(lat, 50), p95 = pct(lat, 95);
+  $('p50').textContent = p50.toFixed(1) + ' ms';
+  $('p95').textContent = p95.toFixed(1) + ' ms';
+  $('budget').textContent = p95 < 80 ? 'PASS' : 'FAIL';
+  $('budget').className = p95 < 80 ? 'active' : 'bad';
+  $('gesture').textContent = g ?? '—';
+  $('gesture').className = 'big' + (g ? ' active' : '');
+  $('hands').textContent = hands.length;
+  $('c-pinch').textContent = state.counts.pinch;
+  $('c-zoom').textContent = state.counts.zoom;
+  $('c-palm').textContent = state.counts.palm;
+  $('c-swipe').textContent = state.counts.swipe;
+  if (hands.length) {
+    const lm = hands[0], s = handSpan(lm);
+    $('d-pinch').textContent = (dist(lm[L.THUMB], lm[L.INDEX]) / s).toFixed(2);
+    $('d-swipe').textContent = (state.cxVel ?? 0).toFixed(2);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+$('start').onclick = () => start().catch((e) => {
+  $('status').textContent = 'Error: ' + e.message;
+  $('status').className = 'bad';
+});
+$('reset').onclick = () => {
+  cube.position.set(0, 0, 0); cube.rotation.set(0, 0, 0);
+  camera.position.z = 5; spinVelocity = 0;
+};
+$('idle').onclick = () => {
+  Object.assign(idleTest, { running: true, start: performance.now(), fp: 0 });
+  $('idle-state').textContent = 'running — rest hands in frame';
+  $('idle-verdict').textContent = '—';
+  $('idle-verdict').className = '';
+};
+</script>
+</body>
+</html>
