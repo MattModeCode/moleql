@@ -34,6 +34,9 @@
   #status { padding: 8px 10px; background: #16323f; border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
   code { color: #7dd3fc; }
   .hint { color: #7d8794; font-size: 12px; }
+  .ctl { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }
+  .ctl input[type=range] { flex: 1; accent-color: #4c9be8; }
+  .ctl output { color: #9fb4cc; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -72,6 +75,14 @@
   <div class="row"><span>Which gesture</span><span id="idle-detail">—</span></div>
   <div class="row"><span>Time active</span><span id="idle-dwell">—</span></div>
   <div class="row"><span>Budget (&le;1/60s)</span><span id="idle-verdict">—</span></div>
+
+  <h2>Idle auto-rotate</h2>
+  <label class="ctl"><input type="checkbox" id="ar-on" /> Enable</label>
+  <label class="ctl">Wait <input type="range" id="ar-delay" min="1" max="15" step="1" value="5" />
+    <output id="ar-delay-v">5 s</output></label>
+  <label class="ctl">Speed <input type="range" id="ar-speed" min="1" max="60" step="1" value="12" />
+    <output id="ar-speed-v">12 °/s</output></label>
+  <div class="row"><span>State</span><span id="ar-state">off</span></div>
 
   <h2>Signals</h2>
   <div class="row"><span>Hands</span><span id="hands">0</span></div>
@@ -295,6 +306,35 @@ function classify(hands) {
   return null;
 }
 
+// ---------- idle auto-rotate ----------
+//
+// A turntable that starts after the user stops interacting, so a molecule
+// presents itself instead of sitting inert. Yaw only: horizontal rotation
+// reads as "showing you the object", where tumbling on two axes reads as
+// drifting. Any gesture cancels it instantly and restarts the wait.
+//
+// Off by default, and forced off when the OS asks for reduced motion --
+// sustained movement is a genuine accessibility problem, not a preference.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const autoRotate = { on: false, delayMs: 5000, degPerSec: 12, idleSince: performance.now() };
+
+function bindControl(id, outId, fmt, apply) {
+  const el = document.getElementById(id), out = document.getElementById(outId);
+  const sync = () => { out.textContent = fmt(el.value); apply(Number(el.value)); };
+  el.addEventListener('input', sync);
+  sync();
+}
+bindControl('ar-delay', 'ar-delay-v', (v) => `${v} s`, (v) => { autoRotate.delayMs = v * 1000; });
+bindControl('ar-speed', 'ar-speed-v', (v) => `${v} °/s`, (v) => { autoRotate.degPerSec = v; });
+
+const arOn = document.getElementById('ar-on');
+arOn.addEventListener('change', () => { autoRotate.on = arOn.checked; });
+if (reducedMotion.matches) {
+  arOn.checked = false;
+  arOn.disabled = true;
+  document.getElementById('ar-state').textContent = 'blocked (reduced motion)';
+}
+
 // ---------- instrumentation ----------
 const lat = [];
 const pct = (arr, p) => {
@@ -358,6 +398,21 @@ function loop() {
   state.lastT = t0;
   const hands = res.landmarks ?? [];
   const g = classify(hands);
+
+  // Any gesture counts as activity and resets the wait.
+  if (g) autoRotate.idleSince = t0;
+  const idleFor = t0 - autoRotate.idleSince;
+  const spinning = autoRotate.on && !reducedMotion.matches && idleFor > autoRotate.delayMs;
+  if (spinning) {
+    cube.rotation.y += THREE.MathUtils.degToRad(autoRotate.degPerSec) * Math.min(dt, 0.1);
+  }
+  if (!reducedMotion.matches) {
+    $('ar-state').textContent = !autoRotate.on
+      ? 'off'
+      : spinning
+        ? 'rotating'
+        : `waiting ${Math.max(0, (autoRotate.delayMs - idleFor) / 1000).toFixed(1)}s`;
+  }
 
   renderer.render(scene, camera);
 

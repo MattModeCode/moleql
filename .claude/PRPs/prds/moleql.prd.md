@@ -156,6 +156,24 @@ The tradeoff accepted here is that the hardest clutch problem (palm rotate) is m
 
 If Phase 0's spike shows palm rotate cannot be made reliable, that is a finding to act on, not a reason to hold the other three.
 
+### Idle Auto-Rotate
+
+An opt-in turntable: after a period with no input, the molecule begins rotating slowly on its own. Both the wait and the speed are user-configurable.
+
+| Parameter | Default | Range |
+|---|---|---|
+| Enabled | **Off** | on / off |
+| Idle delay before rotation starts | 5 s | 1–15 s |
+| Rotation speed | 12 °/s | 1–60 °/s |
+
+**Yaw only — horizontal, left-to-right.** Rotating about the vertical axis reads as *presenting* the object, the way a museum turntable does. Tumbling on two axes reads as drift and makes the structure harder to follow, which defeats the purpose. One axis also keeps the molecule's orientation legible: the user can look away and come back without having lost their bearings.
+
+**Any input cancels it instantly and restarts the wait.** Not just gestures — mouse camera control, building, and panel interaction all count as activity. Auto-rotation must never fight the user for control of the scene.
+
+**Off by default, and suppressed entirely under `prefers-reduced-motion`.** Continuous motion is a genuine accessibility problem — it can provoke nausea and vestibular symptoms, and it is a persistent distraction for some users while building. When the OS signals reduced motion the toggle is disabled rather than merely unchecked, so the setting cannot be turned on by accident against a stated system preference.
+
+The feature earns its place because the product's thesis is spatial understanding: a molecule that turns reveals its shape without the user having to do anything, which is exactly the case for a learner who does not yet know what to look for. It is a **Should** rather than a Must because the app is complete without it.
+
 ### Information Display Model
 
 The molecule is the subject; data about it is on request. The viewport defaults to the structure and almost nothing else, and information lives in three tiers:
@@ -246,6 +264,7 @@ The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (l
 | Should | Duplicate / copy a built molecule; multiple molecules in one scene | Explicit stakeholder request ("duplicate and add them in") |
 | Should | Save / load a built molecule locally | Losing work is unacceptable once building takes more than a minute |
 | Should | Common-compound presets (water, methane, benzene, caffeine…) | Onramp; also the automated test fixture set |
+| Should | Idle auto-rotate — turntable after a configurable delay, at a configurable speed | Off by default, yaw axis, cancelled instantly by any input, suppressed under `prefers-reduced-motion`. See Idle Auto-Rotate |
 | Should | Bond angle overlay toggle | Trivial to compute from an existing conformer; high teaching value; no honesty risk |
 | Should | Formula input → known compounds from PubChem, ranked and capped | The shippable form of "type a formula, get a structure." Retrieval, not enumeration |
 | Should | VSEPR shape name per centre atom, main-group only, with explicit "not applicable" for aromatics and transition metals | ~100 lines, directly serves the geometry-intuition goal, but only honest when scoped |
@@ -474,6 +493,8 @@ Phases 0 and 1 are the two independent unknowns and must run concurrently and *f
 | Melting point | **Ships as an uncertainty range** | Excluded entirely; shown as a bare number | Stakeholder decision, 2026-07-30, reversing the earlier cut. A range whose width scales with model confidence is honest and useful; a clean point value at ±40 °C RMSE is neither. The range *is* the value, not a caveat attached to one |
 | Predicted-property presentation | Range display, width from model confidence | Point value plus error bar in a footnote | A student reads the number and not the footnote. Encoding uncertainty in the visual makes it unmissable |
 | Mouse input status | First-class, complete | Gesture-primary with mouse fallback | Published SUS evidence puts gesture at 56.5 vs mouse 72.4. Gestures are a core purpose here rather than an input optimization, but accessibility and precision work both need the mouse |
+| Idle auto-rotate axis | Yaw only (horizontal) | Two-axis tumble, user-selectable axis | A turntable presents the object; tumbling reads as drift and costs the user their orientation. One axis keeps the structure legible |
+| Idle auto-rotate default | Off, and disabled under `prefers-reduced-motion` | On by default | Continuous motion can provoke vestibular symptoms and distracts while building. Disabling rather than unchecking prevents overriding a stated system preference by accident |
 | Gesture build order | Pinch, zoom, palm rotate, swipe | Difficulty order (zoom, pinch, swipe, palm rotate) | Stakeholder decision, 2026-07-30. Product-led: pinch carries the product's promise, swipe is most dispensable and most tolerant of imprecision. Cost is that arbitration must be designed up front rather than discovered |
 | Proteins | Phase 12, behind a gate | MVP inclusion | Stakeholder deferred them; they are also a different data path and performance class |
 | Builder UI | Custom-built | Ketcher, JSME, Kekule.js | All are 2D and none has a periodic-table palette. This is the one place custom code is genuinely warranted |
