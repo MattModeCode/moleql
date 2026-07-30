@@ -126,14 +126,87 @@ class MoleculeViewer {
   constructor(container: HTMLElement)
   loadMolBlock(molblock: string): Promise<void>   // replaces what is displayed
   clear(): void
-  autoView(): void
+  autoView(): void                                       // always re-fits
+  resize(): void                                         // after a layout change, e.g. focus mode
   orbit(dxFraction: number, dyFraction: number): void   // fractions of viewport, as a mouse drag would
   pan(dxFraction: number, dyFraction: number): void
   dolly(delta: number): void                             // + zooms in
   spinYaw(radians: number): void
+  onAtomClick(listener: (index: number | null) => void): void
+  onAtomDoubleClick(listener: (index: number) => void): void
+  onAtomDrag(listener: (from: number, to: number) => void): void
   onUserInput(listener: () => void): void                // mouse/keyboard activity, for auto-rotate
   readonly fps: number
   dispose(): void
+}
+```
+
+Two rules here are load-bearing, and both exist because a molecule that is not
+centred on the camera's pivot does not merely look off — it *rotates* wrong.
+
+1. **Every load re-centres.** NGL rotates the scene about the last point the
+   camera was centred on, not about what is on screen. Centring once left every
+   subsequently built molecule orbiting the first one's centroid and swinging
+   through the clipping planes. Zoom, unlike centring, is only refreshed when
+   `needsRefit` says the structure outgrew its framing — a full auto-view per
+   atom placed is its own bug.
+2. **The bounding box is padded before framing.** NGL measures atom centres, so
+   the box stops halfway through the outermost atom. The padding is
+   per-representation, since space-filling draws atoms several times larger than
+   ball-and-stick.
+
+The stage also runs with depth culling off (`clipDist: 0`, `fogNear: 100`).
+NGL's defaults are tuned for proteins and slice a ten-atom molecule open.
+
+Drag-to-bond suppresses NGL's trackball for the duration by setting
+`stage.mouseControls.disabled`. This is safe because NGL dispatches
+`signals.clicked` straight from its picking behaviour rather than through the
+mouse actions, so plain clicking keeps working throughout.
+
+### `src/viewer/framing.ts`
+
+```ts
+REFIT_TOLERANCE: number                                        // 0.25
+needsRefit(previousRadius: number | null, nextRadius: number): boolean
+```
+
+### `src/viewer/click-arbiter.ts`
+
+Holds a single atom click for `DOUBLE_CLICK_MS` so a double click can cancel it.
+Without this the first click of a double click runs the place tool, bonding a
+new atom to the one the second click is about to erase. Clicks on empty space
+are emitted at once — they have no double-click meaning.
+
+```ts
+DOUBLE_CLICK_MS: number                                        // 250
+class ClickArbiter {
+  constructor(handlers: ClickArbiterHandlers, timers?: ClickArbiterTimers)
+  click(atomIndex: number | null): void
+  dispose(): void
+}
+```
+
+### `src/shell/shell-state.ts`
+
+Which rail disclosures are open, and whether focus mode is on. Persisted through
+an injected store under the `shell` preferences key, except `focusMode`, which
+is session-only: launching into a UI with no visible controls is a surprise, for
+the same reason gestures are opt-in per session.
+
+```ts
+type SectionId = 'palette' | 'settings' | 'library' | 'formula'
+SECTION_IDS: readonly SectionId[]
+DEFAULT_SHELL: ShellState                                      // palette open, rest closed
+class Shell {
+  constructor(store?: ShellStore)
+  readonly state: ShellState
+  readonly focusMode: boolean
+  isOpen(id: SectionId): boolean
+  toggle(id: SectionId): ShellState
+  setOpen(id: SectionId, open: boolean): ShellState
+  setFocusMode(on: boolean): ShellState
+  toggleFocusMode(): ShellState
+  hydrate(persisted: Partial<ShellState> | null): ShellState
 }
 ```
 

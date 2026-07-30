@@ -38,6 +38,18 @@ export type WorkspaceAction =
   | { type: 'set-bond-order'; order: BondOrder }
   | { type: 'click-empty' }
   | { type: 'click-atom'; atomId: string }
+  /**
+   * Erase one atom outright, whatever tool is armed. This is what a double
+   * click on an atom means: the gesture is unambiguous on its own, so it should
+   * not first require selecting the tool that says the same thing.
+   */
+  | { type: 'erase-atom'; atomId: string }
+  /**
+   * Bond two atoms outright, whatever tool is armed — a drag from one atom to
+   * another. Same argument as `erase-atom`, and it follows the bond tool's
+   * existing rule that a repeat on an already-bonded pair cycles the order.
+   */
+  | { type: 'bond-atoms'; aId: string; bId: string }
   | { type: 'delete-selected' }
   | { type: 'duplicate' }
   | { type: 'undo' }
@@ -171,6 +183,46 @@ export function reduce(state: WorkspaceState, action: WorkspaceAction): Workspac
       }
 
       return state;
+    }
+
+    case 'erase-atom': {
+      const newGraph = removeAtom(state.graph, action.atomId);
+      // `removeAtom` returns the same graph when the id is not there. Bailing on
+      // identity keeps a stale click — one aimed at an atom that an in-flight
+      // edit already removed — out of the undo stack.
+      if (newGraph === state.graph) return state;
+
+      return {
+        ...state,
+        graph: newGraph,
+        // Only the selection that just stopped existing is cleared; a selection
+        // pointing elsewhere survives, so erasing a stray atom does not throw
+        // away a half-finished bond.
+        selectedAtomId: state.selectedAtomId === action.atomId ? null : state.selectedAtomId,
+        past: pushUndo(state.past, state.graph),
+        future: [],
+      };
+    }
+
+    case 'bond-atoms': {
+      const { aId, bId } = action;
+      if (aId === bId) return state;
+
+      const existing = findBondBetween(state.graph, aId, bId);
+      const newGraph = existing
+        ? cycleBondOrder(state.graph, existing.id)
+        : bondAtoms(state.graph, aId, bId, state.bondOrder);
+      // A missing endpoint leaves the graph untouched; same reasoning as above.
+      if (newGraph === state.graph) return state;
+
+      return {
+        ...state,
+        graph: newGraph,
+        // A completed drag is a completed bond, so nothing stays armed.
+        selectedAtomId: null,
+        past: pushUndo(state.past, state.graph),
+        future: [],
+      };
     }
 
     case 'delete-selected': {
