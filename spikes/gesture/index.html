@@ -75,13 +75,16 @@
 
   <h2>Signals</h2>
   <div class="row"><span>Hands</span><span id="hands">0</span></div>
-  <div class="row"><span>Pinch dist (norm)</span><span id="d-pinch">—</span></div>
+  <div class="row"><span>Pinch gap (&lt;0.75)</span><span id="d-pinch">—</span></div>
+  <div class="row"><span>Detected pose</span><span id="d-pose">—</span></div>
   <div class="row"><span>Fingers curled</span><span id="d-curl">—</span></div>
 
   <h2>How to test</h2>
   <div class="hint">
-    <p><b>Pinch-drag:</b> thumb to index+middle, then move — cube translates.</p>
-    <p><b>Zoom:</b> both hands, move apart/together.</p>
+    <p><b>Pinch-drag:</b> thumb to index <i>or</i> middle (either works), then
+       move — cube translates.</p>
+    <p><b>Zoom:</b> <b>both hands closed into fists</b>, move apart/together.
+       Open hands do nothing.</p>
     <p><b>Fist rotate:</b> close your hand into a fist, then move — cube rotates.
        Open your hand to release.</p>
     <p>Idle test: hands visible and resting, <b>not</b> gesturing.</p>
@@ -142,22 +145,23 @@ const centroid = (lm) => ({
 // How far each fingertip reaches from the wrist, in hand-spans. Curled fingers
 // sit close; extended ones reach far. This one measure separates every pose.
 const reach = (lm, tip) => dist(lm[tip], lm[L.WRIST]) / handSpan(lm);
-const CURLED = 1.35;   // below this, a finger is folded into the palm
-const EXTENDED = 1.45; // above this, it is reaching out
+const CURLED = 1.35;    // below this, a finger is folded into the palm
+const PINCH_GAP = 0.75; // thumb-to-fingertip gap that counts as a pinch
 
 const isFist = (lm) =>
   reach(lm, L.INDEX) < CURLED && reach(lm, L.MIDDLE) < CURLED &&
   reach(lm, L.RING) < CURLED && reach(lm, L.PINKY) < CURLED;
 
-// A pinch also brings the thumb near the fingertips, so a fist could read as
-// one. Requiring the index to still be REACHING separates "pinching something"
-// from "hand closed" — without this guard the two poses collide.
-const isPinching = (lm) => {
-  const s = handSpan(lm);
-  return dist(lm[L.THUMB], lm[L.INDEX]) / s < 0.55 &&
-    dist(lm[L.THUMB], lm[L.MIDDLE]) / s < 0.75 &&
-    reach(lm, L.INDEX) > EXTENDED;
-};
+// Distance from the thumb to whichever of index/middle is nearest.
+const pinchGap = (lm) =>
+  Math.min(dist(lm[L.THUMB], lm[L.INDEX]), dist(lm[L.THUMB], lm[L.MIDDLE])) / handSpan(lm);
+
+// v3 required the index to be EXTENDED to tell a pinch from a fist, which was
+// self-defeating: pinching curls the index inward to reach the thumb, so the
+// gesture failed its own test and never fired. Ordering solves it instead --
+// a fist is checked first, and a fist needs ALL four fingers curled, while a
+// pinch leaves ring and pinky out. Either finger alone is enough to pinch.
+const isPinching = (lm) => pinchGap(lm) < PINCH_GAP && !isFist(lm);
 
 // ---------- gesture state machine with strict arbitration ----------
 // Poses are mutually exclusive, so arbitration is a consequence of
@@ -186,11 +190,22 @@ function classify(hands) {
   // Resolve the pose first, debounce it, then act. Poses are mutually
   // exclusive, so arbitration falls out of the classification rather than
   // needing priority rules to referee overlapping motion signals.
+  // Zoom needs BOTH hands closed. Merely having two hands in frame is not an
+  // intent signal -- people rest both hands on a desk. Two deliberate fists is.
   let pose = null;
-  if (hands.length >= 2) pose = 'zoom';
-  else if (hands.length === 1) {
-    if (isPinching(hands[0])) pose = 'pinch';
-    else if (isFist(hands[0])) pose = 'fist';
+  let actor = hands[0];
+  if (hands.length >= 2 && isFist(hands[0]) && isFist(hands[1])) {
+    pose = 'zoom';
+  } else {
+    // One-handed poses. With two hands up but only one posed, act on the posed
+    // one -- otherwise resting your left hand in frame would block your right.
+    const posed = hands.find((h) => isFist(h) || isPinching(h));
+    if (posed) {
+      actor = posed;
+      // Fist first: a fist also closes the thumb-to-fingertip gap, so checking
+      // pinch first would swallow every fist.
+      pose = isFist(posed) ? 'fist' : 'pinch';
+    }
   }
 
   const settled = debounced(pose);
@@ -205,7 +220,7 @@ function classify(hands) {
   }
   if (!settled) return null;
 
-  // --- zoom: two hands, distance between them drives the dolly ---
+  // --- zoom: two closed fists, distance between them drives the dolly ---
   if (settled === 'zoom') {
     const d = dist(centroid(hands[0]), centroid(hands[1]));
     if (state.prevZoomDist != null) {
@@ -216,7 +231,7 @@ function classify(hands) {
     return 'zoom';
   }
 
-  const c = centroid(hands[0]);
+  const c = centroid(actor);
 
   // --- pinch-drag: translate ---
   if (settled === 'pinch') {
@@ -370,8 +385,10 @@ function loop() {
   $('c-zoom').textContent = state.counts.zoom;
   $('c-fist').textContent = state.counts.fist;
   if (hands.length) {
-    const lm = hands[0], s = handSpan(lm);
-    $('d-pinch').textContent = (dist(lm[L.THUMB], lm[L.INDEX]) / s).toFixed(2);
+    const lm = hands[0];
+    $('d-pinch').textContent = pinchGap(lm).toFixed(2);
+    $('d-pose').textContent = hands.map((h) =>
+      isFist(h) ? 'fist' : isPinching(h) ? 'pinch' : 'open').join(' + ');
     $('d-curl').textContent = [L.INDEX, L.MIDDLE, L.RING, L.PINKY]
       .map((t) => reach(lm, t).toFixed(2)).join(' ');
   }
