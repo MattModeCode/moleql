@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>MoleQL Phase 0 — gesture spike</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0b0d10; color: #e6e8eb;
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: grid; grid-template-columns: 1fr 340px; height: 100vh;
+  }
+  #stage { position: relative; overflow: hidden; }
+  #scene { width: 100%; height: 100%; display: block; }
+  #cam, #overlay {
+    position: absolute; right: 12px; bottom: 12px; width: 240px;
+    transform: scaleX(-1); border-radius: 8px;
+  }
+  #cam { opacity: .82; border: 1px solid #2a2f36; }
+  #overlay { pointer-events: none; }
+  aside { background: #11141a; border-left: 1px solid #232830; padding: 16px; overflow-y: auto; }
+  h2 { font-size: 11px; margin: 18px 0 6px; letter-spacing: .08em; text-transform: uppercase; color: #5d6672; }
+  .big { font-size: 26px; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; padding: 3px 0; border-bottom: 1px solid #1a1e25; }
+  .row span:last-child { color: #9fb4cc; font-variant-numeric: tabular-nums; }
+  .active { color: #4ade80 !important; }
+  .bad { color: #f87171 !important; }
+  button {
+    background: #1d232c; color: #e6e8eb; border: 1px solid #2f3742;
+    padding: 7px 12px; border-radius: 6px; cursor: pointer; font: inherit; margin: 2px 2px 2px 0;
+  }
+  button:hover { background: #262e39; }
+  #status { padding: 8px 10px; background: #16323f; border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
+  code { color: #7dd3fc; }
+  .hint { color: #7d8794; font-size: 12px; }
+  .ctl { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }
+  .ctl input[type=range] { flex: 1; accent-color: #4c9be8; }
+  .ctl output { color: #9fb4cc; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="scene"></canvas>
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<aside>
+  <div id="status">Click <b>Start camera</b>. Nothing leaves this machine.</div>
+  <button id="start">Start camera</button>
+  <button id="reset">Reset cube</button>
+  <button id="idle">Start 60s idle test</button>
+
+  <h2>Active gesture</h2>
+  <div class="big" id="gesture">—</div>
+
+  <h2>Performance</h2>
+  <div class="row"><span>Delegate</span><span id="delegate">—</span></div>
+  <div class="row"><span>FPS</span><span id="fps">—</span></div>
+  <div class="row"><span>Inference</span><span id="inf">—</span></div>
+  <div class="row"><span>End-to-end p50</span><span id="p50">—</span></div>
+  <div class="row"><span>End-to-end p95</span><span id="p95">—</span></div>
+  <div class="row"><span>Budget (&lt;80ms p95)</span><span id="budget">—</span></div>
+
+  <h2>Gesture activations</h2>
+  <div class="row"><span>Pinch-drag</span><span id="c-pinch">0</span></div>
+  <div class="row"><span>Zoom</span><span id="c-zoom">0</span></div>
+  <div class="row"><span>Fist rotate</span><span id="c-fist">0</span></div>
+
+  <h2>Idle false positives</h2>
+  <div class="row"><span>Test state</span><span id="idle-state">not run</span></div>
+  <div class="row"><span>Elapsed</span><span id="idle-time">—</span></div>
+  <div class="row"><span>False fires</span><span id="idle-fp">—</span></div>
+  <div class="row"><span>Which gesture</span><span id="idle-detail">—</span></div>
+  <div class="row"><span>Time active</span><span id="idle-dwell">—</span></div>
+  <div class="row"><span>Budget (&le;1/60s)</span><span id="idle-verdict">—</span></div>
+
+  <h2>Idle auto-rotate</h2>
+  <label class="ctl"><input type="checkbox" id="ar-on" /> Enable</label>
+  <label class="ctl">Speed <input type="range" id="ar-speed" min="1" max="60" step="1" value="12" />
+    <output id="ar-speed-v">12 °/s</output></label>
+  <div class="hint">Starts after 5s of no input.</div>
+
+  <h2>Signals</h2>
+  <div class="row"><span>Hands</span><span id="hands">0</span></div>
+  <div class="row"><span>Pinch gap (&lt;0.75)</span><span id="d-pinch">—</span></div>
+  <div class="row"><span>Detected pose</span><span id="d-pose">—</span></div>
+  <div class="row"><span>Pose quality</span><span id="d-qual">—</span></div>
+  <div class="row"><span>Fingers curled</span><span id="d-curl">—</span></div>
+
+  <h2>How to test</h2>
+  <div class="hint">
+    <p><b>Pinch-drag:</b> thumb to index <i>or</i> middle (either works), then
+       move — cube translates.</p>
+    <p><b>Zoom:</b> <b>both hands closed into fists</b>, move apart/together.
+       Open hands do nothing.</p>
+    <p><b>Fist rotate:</b> close your hand into a fist, then move — cube rotates.
+       Open your hand to release.</p>
+    <p>Idle test: hands visible and resting, <b>not</b> gesturing.</p>
+  </div>
+</aside>
+
+<script type="module">
+// Vendored locally, not from a CDN. esm.sh rewrites the MediaPipe package in a
+// way that detaches its WASM loader glue from the wasm/ directory, which throws
+// "ModuleFactory not set". Local files also mean this runs offline, and match
+// the eventual Electron CSP where external hosts are blocked.
+import * as THREE from './node_modules/three/build/three.module.js';
+import {
+  HandLandmarker,
+  FilesetResolver,
+} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs';
+
+// ---------- 3D scene: a cube stands in for the molecule ----------
+const sceneCanvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas: sceneCanvas, antialias: true });
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d10);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+camera.position.z = 5;
+
+const cube = new THREE.Mesh(
+  new THREE.BoxGeometry(1.4, 1.4, 1.4),
+  new THREE.MeshStandardMaterial({ color: 0x4c9be8, roughness: 0.35, metalness: 0.1 })
+);
+cube.add(new THREE.LineSegments(
+  new THREE.EdgesGeometry(cube.geometry),
+  new THREE.LineBasicMaterial({ color: 0x9fd0ff })
+));
+scene.add(cube, new THREE.AmbientLight(0xffffff, 0.55));
+const key = new THREE.DirectionalLight(0xffffff, 1.1);
+key.position.set(3, 4, 5);
+scene.add(key);
+
+function resize() {
+  const { clientWidth: w, clientHeight: h } = sceneCanvas.parentElement;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(sceneCanvas.parentElement);
+resize();
+
+// ---------- landmark helpers ----------
+const L = {
+  WRIST: 0, THUMB: 4, INDEX: 8, MIDDLE: 12, RING: 16, PINKY: 20,
+  INDEX_MCP: 5, MIDDLE_MCP: 9, RING_MCP: 13, PINKY_MCP: 17,
+};
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0));
+// Hand span normalizes thresholds so they hold at any distance from the camera.
+const handSpan = (lm) => dist(lm[L.WRIST], lm[L.MIDDLE_MCP]) || 1e-6;
+
+// Anchor drags to the PALM, not to all 21 landmarks.
+//
+// A whole-hand centroid includes the fingertips, so uncurling your fingers
+// drags the centroid toward them even when your hand has not moved an inch --
+// which is exactly the drift felt when releasing a fist or ending a zoom.
+// The wrist and the four knuckles do not move when fingers open, so a palm
+// anchor is invariant to the one motion that was polluting the signal.
+const PALM_PTS = [L.WRIST, L.INDEX_MCP, L.MIDDLE_MCP, L.RING_MCP, L.PINKY_MCP];
+const palmCenter = (lm) => ({
+  x: PALM_PTS.reduce((s, i) => s + lm[i].x, 0) / PALM_PTS.length,
+  y: PALM_PTS.reduce((s, i) => s + lm[i].y, 0) / PALM_PTS.length,
+});
+
+// How far each fingertip reaches from the wrist, in hand-spans. Curled fingers
+// sit close; extended ones reach far. This one measure separates every pose.
+const reach = (lm, tip) => dist(lm[tip], lm[L.WRIST]) / handSpan(lm);
+const CURLED = 1.35;    // below this, a finger is folded into the palm
+const PINCH_GAP = 0.75; // thumb-to-fingertip gap that counts as a pinch
+
+const isFist = (lm) =>
+  reach(lm, L.INDEX) < CURLED && reach(lm, L.MIDDLE) < CURLED &&
+  reach(lm, L.RING) < CURLED && reach(lm, L.PINKY) < CURLED;
+
+// Distance from the thumb to whichever of index/middle is nearest.
+const pinchGap = (lm) =>
+  Math.min(dist(lm[L.THUMB], lm[L.INDEX]), dist(lm[L.THUMB], lm[L.MIDDLE])) / handSpan(lm);
+
+// v3 required the index to be EXTENDED to tell a pinch from a fist, which was
+// self-defeating: pinching curls the index inward to reach the thumb, so the
+// gesture failed its own test and never fired. Ordering solves it instead --
+// a fist is checked first, and a fist needs ALL four fingers curled, while a
+// pinch leaves ring and pinky out. Either finger alone is enough to pinch.
+const isPinching = (lm) => pinchGap(lm) < PINCH_GAP && !isFist(lm);
+
+// How SOLIDLY a pose is held, 0..1. A pose is not binary in practice: opening a
+// fist walks the fingers out gradually, and `isFist` stays true until the very
+// last finger crosses the line. Those in-between frames are where release drift
+// comes from -- the gesture is still nominally held while the hand is already
+// moving. Grading the pose lets motion stop before the pose formally breaks.
+const FIST_SOLID = 1.15;  // fully closed
+const PINCH_SOLID = 0.35; // fingers definitely touching
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+function poseQuality(lm, pose) {
+  if (pose === 'fist') {
+    const worst = Math.max(
+      reach(lm, L.INDEX), reach(lm, L.MIDDLE), reach(lm, L.RING), reach(lm, L.PINKY));
+    return clamp01((CURLED - worst) / (CURLED - FIST_SOLID));
+  }
+  if (pose === 'pinch') {
+    return clamp01((PINCH_GAP - pinchGap(lm)) / (PINCH_GAP - PINCH_SOLID));
+  }
+  return 1;
+}
+
+// ---------- gesture state machine with strict arbitration ----------
+// Poses are mutually exclusive, so arbitration is a consequence of
+// classification rather than a priority table refereeing rival signals.
+// Every gesture is now POSE-gated. Motion-gating (v2 palm rotate, swipe) failed
+// because idle hands drift, and any threshold low enough to catch intent also
+// catches tremor. A pose is binary: you are making it or you are not. Pinch
+// never misfired in either test run for exactly this reason.
+const POSE_FRAMES = 3;   // consecutive frames holding a pose before it engages
+const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an artifact
+
+// Reject impossible jumps -- tracking glitches, not hands. The budget scales
+// with elapsed time: a fixed per-frame cap silently rejects real motion
+// whenever a frame is dropped and the next one covers twice the distance,
+// which reads as stutter.
+const step = (now, prev, dt) => {
+  const dx = now.x - prev.x, dy = now.y - prev.y;
+  const budget = MAX_STEP_PER_SEC * Math.min(dt, 0.1);
+  return Math.hypot(dx, dy) > budget ? { dx: 0, dy: 0 } : { dx, dy };
+};
+const state = {
+  active: null,
+  counts: { pinch: 0, zoom: 0, fist: 0 },
+  prevPinchC: null, prevZoomDist: null, prevFistC: null,
+  poseStreak: 0, poseCandidate: null, lastT: null, qFast: null, qSlow: null,
+};
+
+// Should this frame's hand movement drive the scene?
+//
+// Two ways to say no. The pose is not solidly held (mid-transition), or its
+// quality is actively FALLING, which means the hand is opening even if the
+// pose technically still registers. Either way the anchor still updates, so
+// motion resumes without a jump if the user re-tightens their grip.
+let lastQuality = 0, lastMoving = false; // surfaced in the HUD for tuning
+
+// Deciding whether the hand is RELEASING or merely jittering.
+//
+// v5 compared quality to the previous frame, which stutters badly: landmark
+// noise makes the raw number wobble every frame, so at 100+fps an ordinary
+// drag trips the "releasing" test over and over and the motion keeps cutting
+// out. Single-frame deltas cannot separate noise from intent at this rate.
+//
+// Two smoothed averages instead. The fast one tracks the hand; the slow one
+// lags it. When the fast average falls meaningfully below the slow one, the
+// pose is genuinely coming apart -- a trend, not a blip. Noise moves both
+// averages together and the gap stays near zero.
+const Q_FAST = 0.35, Q_SLOW = 0.08;
+const RELEASE_DROP = 0.07;  // fast-below-slow gap that counts as letting go
+const ENGAGE_AT = 0.35;     // quality needed to START moving
+const KEEP_AT = 0.18;       // ...and the lower bar to KEEP moving (hysteresis)
+
+function motionAllowed(quality) {
+  state.qFast = state.qFast == null ? quality : state.qFast + Q_FAST * (quality - state.qFast);
+  state.qSlow = state.qSlow == null ? quality : state.qSlow + Q_SLOW * (quality - state.qSlow);
+
+  const releasing = state.qSlow - state.qFast > RELEASE_DROP;
+  // Hysteresis: harder to start than to continue, so a mid-drag dip in
+  // tracking confidence does not interrupt a gesture already underway.
+  const bar = lastMoving ? KEEP_AT : ENGAGE_AT;
+  return state.qFast >= bar && !releasing;
+}
+
+// Asymmetric debounce: slow to engage, instant to release.
+//
+// Engaging needs a few consecutive frames, which kills the single-frame
+// landmark glitches behind the old stray fires. Releasing must NOT wait --
+// every frame spent waiting is a frame the gesture keeps driving the scene
+// while the hand is already opening. Slow-in, fast-out.
+function debounced(pose) {
+  if (pose === null) {
+    state.poseCandidate = null;
+    state.poseStreak = 0;
+    return null;
+  }
+  if (pose === state.poseCandidate) state.poseStreak++;
+  else { state.poseCandidate = pose; state.poseStreak = 1; }
+  return state.poseStreak >= POSE_FRAMES ? pose : null;
+}
+
+function classify(hands, dt) {
+  // Resolve the pose first, debounce it, then act. Poses are mutually
+  // exclusive, so arbitration falls out of the classification rather than
+  // needing priority rules to referee overlapping motion signals.
+  // Zoom needs BOTH hands closed. Merely having two hands in frame is not an
+  // intent signal -- people rest both hands on a desk. Two deliberate fists is.
+  let pose = null;
+  let actor = hands[0];
+  if (hands.length >= 2 && isFist(hands[0]) && isFist(hands[1])) {
+    pose = 'zoom';
+  } else {
+    // One-handed poses. With two hands up but only one posed, act on the posed
+    // one -- otherwise resting your left hand in frame would block your right.
+    const posed = hands.find((h) => isFist(h) || isPinching(h));
+    if (posed) {
+      actor = posed;
+      // Fist first: a fist also closes the thumb-to-fingertip gap, so checking
+      // pinch first would swallow every fist.
+      pose = isFist(posed) ? 'fist' : 'pinch';
+    }
+  }
+
+  const settled = debounced(pose);
+
+  // Pose dropped: release whatever was held and reset its drag anchor.
+  if (settled !== state.active) {
+    state.active = settled;
+    state.prevZoomDist = null;
+    state.prevPinchC = null;
+    state.prevFistC = null;
+    if (settled) state.counts[settled]++;
+  }
+  if (!settled) { state.qFast = state.qSlow = null; lastMoving = false; return null; }
+
+  // Zoom is only as solid as the looser of the two fists.
+  const quality = settled === 'zoom'
+    ? Math.min(poseQuality(hands[0], 'fist'), poseQuality(hands[1], 'fist'))
+    : poseQuality(actor, settled);
+  const moving = motionAllowed(quality);
+  lastQuality = quality;
+  lastMoving = moving;
+
+  // --- zoom: two closed fists, distance between them drives the dolly ---
+  if (settled === 'zoom') {
+    const d = dist(palmCenter(hands[0]), palmCenter(hands[1]));
+    if (state.prevZoomDist != null && moving) {
+      const delta = d - state.prevZoomDist;
+      if (Math.abs(delta) <= MAX_STEP_PER_SEC * Math.min(dt, 0.1)) {
+        camera.position.z = THREE.MathUtils.clamp(camera.position.z - delta * 14, 2, 14);
+      }
+    }
+    state.prevZoomDist = d; // anchor keeps tracking, so resuming never jumps
+    return 'zoom';
+  }
+
+  const c = palmCenter(actor);
+
+  // --- pinch-drag: translate ---
+  if (settled === 'pinch') {
+    if (state.prevPinchC && moving) {
+      const { dx, dy } = step(c, state.prevPinchC, dt);
+      cube.position.x += dx * -9; // preview is mirrored
+      cube.position.y += dy * -9;
+    }
+    state.prevPinchC = c;
+    return 'pinch';
+  }
+
+  // --- fist-drag: rotate ---
+  //
+  // Replaces palm rotate, which engaged on motion and so could never tell
+  // intent from drift. A closed fist is a pose nobody holds by accident, and
+  // "grab and turn" maps onto rotation the way pinch maps onto moving.
+  // Rotation follows hand travel, like a mouse orbit drag.
+  if (settled === 'fist') {
+    if (state.prevFistC && moving) {
+      const { dx, dy } = step(c, state.prevFistC, dt);
+      cube.rotation.y += dx * -7;
+      cube.rotation.x += dy * -7;
+    }
+    state.prevFistC = c;
+    return 'fist';
+  }
+
+  return null;
+}
+
+// ---------- idle auto-rotate ----------
+//
+// A turntable that starts after the user stops interacting, so a molecule
+// presents itself instead of sitting inert. Yaw only: horizontal rotation
+// reads as "showing you the object", where tumbling on two axes reads as
+// drifting. Any gesture cancels it instantly and restarts the wait.
+//
+// Off by default, and forced off when the OS asks for reduced motion --
+// sustained movement is a genuine accessibility problem, not a preference.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const IDLE_DELAY_MS = 5000; // fixed: long enough not to interrupt, short enough to feel alive
+const autoRotate = { on: false, degPerSec: 12, idleSince: performance.now() };
+
+function bindControl(id, outId, fmt, apply) {
+  const el = document.getElementById(id), out = document.getElementById(outId);
+  const sync = () => { out.textContent = fmt(el.value); apply(Number(el.value)); };
+  el.addEventListener('input', sync);
+  sync();
+}
+bindControl('ar-speed', 'ar-speed-v', (v) => `${v} °/s`, (v) => { autoRotate.degPerSec = v; });
+
+const arOn = document.getElementById('ar-on');
+arOn.addEventListener('change', () => { autoRotate.on = arOn.checked; });
+if (reducedMotion.matches) {
+  arOn.checked = false;
+  arOn.disabled = true;
+}
+
+// ---------- instrumentation ----------
+const lat = [];
+const pct = (arr, p) => {
+  if (!arr.length) return NaN;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
+};
+let frames = 0, fpsT = performance.now(), fps = 0;
+const idleTest = {
+  running: false, start: 0, fp: 0,
+  prev: null, byGesture: {}, frames: 0, activeFrames: 0,
+};
+const $ = (id) => document.getElementById(id);
+
+// ---------- main loop ----------
+let landmarker = null, running = false;
+const video = document.getElementById('cam');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+
+async function start() {
+  $('status').textContent = 'Loading model…';
+  const fileset = await FilesetResolver.forVisionTasks(
+    './node_modules/@mediapipe/tasks-vision/wasm'
+  );
+  const opts = (delegate) => ({
+    baseOptions: { modelAssetPath: './models/hand_landmarker.task', delegate },
+    runningMode: 'VIDEO',
+    numHands: 2,
+  });
+  // GPU is the fast path, but it fails on some drivers. Falling back to CPU
+  // beats failing outright — and which one ran is itself a spike finding.
+  try {
+    landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU'));
+    $('delegate').textContent = 'GPU';
+  } catch (gpuErr) {
+    console.warn('GPU delegate failed, falling back to CPU:', gpuErr);
+    landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU'));
+    $('delegate').textContent = 'CPU (GPU failed)';
+    $('delegate').className = 'warn';
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: 640, height: 480, frameRate: { ideal: 30 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+  overlay.width = 240;
+  overlay.height = 240 * (video.videoHeight / video.videoWidth);
+  $('status').textContent = 'Running — frames stay on this machine.';
+  running = true;
+  loop();
+}
+
+function loop() {
+  if (!running) return;
+  const t0 = performance.now();
+  const res = landmarker.detectForVideo(video, t0);
+  const tInf = performance.now();
+
+  const dt = state.lastT ? (t0 - state.lastT) / 1000 : 0.033;
+  state.lastT = t0;
+  const hands = res.landmarks ?? [];
+  const g = classify(hands, dt);
+
+  // Any gesture counts as activity and resets the wait.
+  if (g) autoRotate.idleSince = t0;
+  const idleFor = t0 - autoRotate.idleSince;
+  const spinning = autoRotate.on && !reducedMotion.matches && idleFor > IDLE_DELAY_MS;
+  if (spinning) {
+    cube.rotation.y += THREE.MathUtils.degToRad(autoRotate.degPerSec) * Math.min(dt, 0.1);
+  }
+
+  renderer.render(scene, camera);
+
+  const t1 = performance.now();
+  lat.push(t1 - t0);
+  if (lat.length > 300) lat.shift();
+
+  if (idleTest.running) {
+    // Count distinct ACTIVATIONS (neutral -> gesture transitions), not frames.
+    // v1 counted frames, which at 109fps inflated 2 real misfires into 2692.
+    if (g && g !== idleTest.prev) {
+      idleTest.fp++;
+      idleTest.byGesture[g] = (idleTest.byGesture[g] ?? 0) + 1;
+    }
+    if (g) idleTest.activeFrames++;
+    idleTest.prev = g;
+    idleTest.frames++;
+
+    const el = (performance.now() - idleTest.start) / 1000;
+    $('idle-time').textContent = el.toFixed(1) + ' s';
+    $('idle-fp').textContent = idleTest.fp;
+    $('idle-detail').textContent =
+      Object.entries(idleTest.byGesture).map(([k, v]) => `${k}:${v}`).join(' ') || 'none';
+    $('idle-dwell').textContent =
+      ((idleTest.activeFrames / Math.max(idleTest.frames, 1)) * 100).toFixed(1) + '%';
+
+    if (el >= 60) {
+      idleTest.running = false;
+      $('idle-state').textContent = 'complete';
+      const ok = idleTest.fp <= 1;
+      $('idle-verdict').textContent = ok ? 'PASS' : 'FAIL';
+      $('idle-verdict').className = ok ? 'active' : 'bad';
+    }
+  }
+
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  octx.fillStyle = g ? '#4ade80' : '#7dd3fc';
+  for (const lm of hands) {
+    for (const p of lm) {
+      octx.beginPath();
+      octx.arc(p.x * overlay.width, p.y * overlay.height, 2.5, 0, 6.283);
+      octx.fill();
+    }
+  }
+
+  frames++;
+  if (t1 - fpsT > 500) { fps = (frames * 1000) / (t1 - fpsT); frames = 0; fpsT = t1; }
+  $('fps').textContent = fps.toFixed(1);
+  $('inf').textContent = (tInf - t0).toFixed(1) + ' ms';
+  const p50 = pct(lat, 50), p95 = pct(lat, 95);
+  $('p50').textContent = p50.toFixed(1) + ' ms';
+  $('p95').textContent = p95.toFixed(1) + ' ms';
+  $('budget').textContent = p95 < 80 ? 'PASS' : 'FAIL';
+  $('budget').className = p95 < 80 ? 'active' : 'bad';
+  $('gesture').textContent = g ?? '—';
+  $('gesture').className = 'big' + (g ? ' active' : '');
+  $('hands').textContent = hands.length;
+  $('c-pinch').textContent = state.counts.pinch;
+  $('c-zoom').textContent = state.counts.zoom;
+  $('c-fist').textContent = state.counts.fist;
+  if (hands.length) {
+    const lm = hands[0];
+    $('d-pinch').textContent = pinchGap(lm).toFixed(2);
+    $('d-pose').textContent = hands.map((h) =>
+      isFist(h) ? 'fist' : isPinching(h) ? 'pinch' : 'open').join(' + ');
+    $('d-qual').textContent =
+      `${(state.qFast ?? 0).toFixed(2)} gap ${((state.qSlow ?? 0) - (state.qFast ?? 0)).toFixed(2)}`
+      + (lastMoving ? ' moving' : ' frozen');
+    $('d-qual').className = lastMoving ? 'active' : '';
+    $('d-curl').textContent = [L.INDEX, L.MIDDLE, L.RING, L.PINKY]
+      .map((t) => reach(lm, t).toFixed(2)).join(' ');
+  }
+
+  requestAnimationFrame(loop);
+}
+
+$('start').onclick = () => start().catch((e) => {
+  $('status').textContent = 'Error: ' + e.message;
+  $('status').className = 'bad';
+});
+$('reset').onclick = () => {
+  cube.position.set(0, 0, 0); cube.rotation.set(0, 0, 0);
+  camera.position.z = 5;
+};
+$('idle').onclick = () => {
+  Object.assign(idleTest, {
+    running: true, start: performance.now(), fp: 0,
+    prev: null, byGesture: {}, frames: 0, activeFrames: 0,
+  });
+  $('idle-state').textContent = 'running — rest hands in frame';
+  $('idle-verdict').textContent = '—';
+  $('idle-verdict').className = '';
+};
+</script>
+</body>
+</html>
