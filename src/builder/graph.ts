@@ -246,3 +246,87 @@ export function neighbours(g: MoleculeGraph, atomId: string): readonly Atom[] {
 export function isEmpty(g: MoleculeGraph): boolean {
   return g.atoms.length === 0;
 }
+
+/**
+ * Merge two molecular graphs, appending b's atoms and bonds to a with proper
+ * id remapping and coordinate translation. Returns a new graph with all ids
+ * unique and deterministic from the combined seq counter.
+ *
+ * Neither input graph is mutated. The result's seq accounts for all issued ids.
+ *
+ * @param a The base graph
+ * @param b The graph to merge in
+ * @param offset Translation offset to apply to b's atoms {x, y, z}
+ * @returns A new graph with b's atoms and bonds merged into a
+ */
+export function mergeGraphs(
+  a: MoleculeGraph,
+  b: MoleculeGraph,
+  offset: { readonly x: number; readonly y: number; readonly z: number }
+): MoleculeGraph {
+  // If b is empty, return a unchanged.
+  if (b.atoms.length === 0) {
+    return a;
+  }
+
+  // If a is empty, translate b and return.
+  if (a.atoms.length === 0) {
+    const translatedAtoms = b.atoms.map(atom => ({
+      ...atom,
+      x: atom.x + offset.x,
+      y: atom.y + offset.y,
+      z: atom.z + offset.z,
+    }));
+
+    return {
+      atoms: translatedAtoms,
+      bonds: b.bonds,
+      seq: Math.max(a.seq, b.seq),
+    };
+  }
+
+  // Build a map from b's old atom ids to new ids.
+  const oldIdToNewId = new Map<string, string>();
+  let currentSeq = a.seq;
+
+  // Create new atoms from b with new ids, translating coordinates.
+  const newAtomsFromB = b.atoms.map(atom => {
+    currentSeq += 1;
+    const newId = `a${currentSeq}`;
+    oldIdToNewId.set(atom.id, newId);
+
+    return {
+      id: newId,
+      element: atom.element,
+      x: atom.x + offset.x,
+      y: atom.y + offset.y,
+      z: atom.z + offset.z,
+      charge: atom.charge,
+    } as const;
+  });
+
+  // Remap bonds: translate bond endpoints using the id map.
+  const remappedBonds = b.bonds.map(bond => {
+    const newAId = oldIdToNewId.get(bond.a);
+    const newBId = oldIdToNewId.get(bond.b);
+
+    // Both endpoints must exist (defensive check).
+    if (!newAId || !newBId) {
+      return bond; // Should not happen if inputs are well-formed.
+    }
+
+    currentSeq += 1;
+    return {
+      id: `b${currentSeq}`,
+      a: newAId,
+      b: newBId,
+      order: bond.order,
+    } as const;
+  });
+
+  return {
+    atoms: [...a.atoms, ...newAtomsFromB],
+    bonds: [...a.bonds, ...remappedBonds],
+    seq: currentSeq,
+  };
+}

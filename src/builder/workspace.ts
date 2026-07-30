@@ -17,6 +17,7 @@ import {
   removeAtom,
   cycleBondOrder,
   findBondBetween,
+  mergeGraphs,
 } from './graph';
 
 export type Tool = 'place' | 'bond' | 'erase';
@@ -38,6 +39,7 @@ export type WorkspaceAction =
   | { type: 'click-empty' }
   | { type: 'click-atom'; atomId: string }
   | { type: 'delete-selected' }
+  | { type: 'duplicate' }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'clear' };
@@ -107,7 +109,9 @@ export function reduce(state: WorkspaceState, action: WorkspaceAction): Workspac
           return state;
         }
 
-        const angle = Math.random() * Math.PI * 2; // pseudo-random angle
+        // Same deterministic spiral as `click-empty`: ids and coordinates must
+        // be reproducible, so tests can assert geometry without a seeded RNG.
+        const angle = graph.atoms.length * 0.5; // radians
         const radius = 1.5;
         const x = clickedAtom.x + radius * Math.cos(angle);
         const y = clickedAtom.y + radius * Math.sin(angle);
@@ -175,6 +179,45 @@ export function reduce(state: WorkspaceState, action: WorkspaceAction): Workspac
       }
 
       const newGraph = removeAtom(state.graph, state.selectedAtomId);
+      return {
+        ...state,
+        graph: newGraph,
+        selectedAtomId: null,
+        past: pushUndo(state.past, state.graph),
+        future: [],
+      };
+    }
+
+    case 'duplicate': {
+      // No-op on empty graph.
+      if (state.graph.atoms.length === 0) {
+        return state;
+      }
+
+      // Calculate bounding box.
+      let minX = state.graph.atoms[0]?.x ?? 0;
+      let maxX = minX;
+      let minY = state.graph.atoms[0]?.y ?? 0;
+      let maxY = minY;
+
+      for (const atom of state.graph.atoms) {
+        minX = Math.min(minX, atom.x);
+        maxX = Math.max(maxX, atom.x);
+        minY = Math.min(minY, atom.y);
+        maxY = Math.max(maxY, atom.y);
+      }
+
+      // Deterministic offset: width + fixed gap along x, no y offset.
+      const width = maxX - minX;
+      const gapX = 2.0; // Fixed gap to keep copies separated
+      const offsetX = width + gapX;
+
+      const newGraph = mergeGraphs(state.graph, state.graph, {
+        x: offsetX,
+        y: 0,
+        z: 0,
+      });
+
       return {
         ...state,
         graph: newGraph,

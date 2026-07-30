@@ -18,6 +18,7 @@ import {
   findBondBetween,
   neighbours,
   isEmpty,
+  mergeGraphs,
 } from '../src/builder/graph';
 
 describe('graph', () => {
@@ -432,6 +433,189 @@ describe('graph', () => {
 
       // Act & Assert
       expect(isEmpty(g)).toBe(false);
+    });
+  });
+
+  describe('mergeGraphs', () => {
+    it('merges two graphs with proper id remapping', () => {
+      // Arrange
+      const g0 = emptyGraph();
+      const g1 = addAtom(g0, 'C', { x: 0, y: 0, z: 0 }); // a1
+      const g2 = addAtom(g1, 'O', { x: 1, y: 0, z: 0 }); // a2
+
+      const g3 = emptyGraph();
+      const g4 = addAtom(g3, 'H', { x: 0, y: 0, z: 0 }); // a1
+      const g5 = addAtom(g4, 'N', { x: 1, y: 0, z: 0 }); // a2
+
+      // Act
+      const merged = mergeGraphs(g2, g5, { x: 0, y: 0, z: 0 });
+
+      // Assert (ids unique)
+      expect(merged.atoms).toHaveLength(4);
+      expect(merged.atoms[0]!.id).toBe('a1'); // from g2
+      expect(merged.atoms[1]!.id).toBe('a2'); // from g2
+      expect(merged.atoms[2]!.id).toBe('a3'); // from g5 (remapped from a1)
+      expect(merged.atoms[3]!.id).toBe('a4'); // from g5 (remapped from a2)
+    });
+
+    it('applies coordinate offset to b\'s atoms', () => {
+      // Arrange
+      const g0 = addAtom(emptyGraph(), 'C', { x: 0, y: 0, z: 0 });
+      const g1 = addAtom(emptyGraph(), 'O', { x: 1, y: 2, z: 3 });
+
+      // Act
+      const merged = mergeGraphs(g0, g1, { x: 10, y: 20, z: 30 });
+
+      // Assert
+      expect(merged.atoms[1]!).toEqual(
+        expect.objectContaining({
+          x: 11,
+          y: 22,
+          z: 33,
+        })
+      );
+    });
+
+    it('remaps bond endpoints after id remapping', () => {
+      // Arrange
+      const g0 = emptyGraph();
+      const g1 = addAtom(g0, 'C', { x: 0, y: 0, z: 0 }); // a1
+      const g2 = addAtom(g1, 'H', { x: 1, y: 0, z: 0 }); // a2
+      const g3 = bondAtoms(g2, g2.atoms[0]!.id, g2.atoms[1]!.id); // bond a1-a2
+
+      const g4 = emptyGraph();
+      const g5 = addAtom(g4, 'O', { x: 0, y: 0, z: 0 }); // a1
+      const g6 = addAtom(g5, 'N', { x: 1, y: 0, z: 0 }); // a2
+      const g7 = bondAtoms(g6, g6.atoms[0]!.id, g6.atoms[1]!.id); // bond a1-a2
+
+      // Act
+      const merged = mergeGraphs(g3, g7, { x: 0, y: 0, z: 0 });
+
+      // Assert
+      expect(merged.bonds).toHaveLength(2);
+      // First bond: a1-a2 (original from g3)
+      expect(merged.bonds[0]!).toEqual(
+        expect.objectContaining({
+          a: 'a1',
+          b: 'a2',
+        })
+      );
+      // Second bond: a4-a5 (remapped from a1-a2 in g7, since g3.seq was 3, next IDs are 4,5)
+      expect(merged.bonds[1]!).toEqual(
+        expect.objectContaining({
+          a: 'a4',
+          b: 'a5',
+        })
+      );
+    });
+
+    it('produces unique ids across merge', () => {
+      // Arrange
+      const g0 = addAtom(emptyGraph(), 'C', { x: 0, y: 0, z: 0 });
+      const g1 = addAtom(emptyGraph(), 'O', { x: 0, y: 0, z: 0 });
+
+      // Act
+      const merged = mergeGraphs(g0, g1, { x: 0, y: 0, z: 0 });
+
+      // Assert
+      const ids = merged.atoms.map(a => a.id);
+      expect(new Set(ids).size).toBe(ids.length); // all unique
+    });
+
+    it('is a no-op when b is empty', () => {
+      // Arrange
+      const g = addAtom(emptyGraph(), 'C', { x: 0, y: 0, z: 0 });
+      const empty = emptyGraph();
+      const snapshot = JSON.stringify(g);
+
+      // Act
+      const result = mergeGraphs(g, empty, { x: 0, y: 0, z: 0 });
+
+      // Assert
+      expect(JSON.stringify(result)).toBe(snapshot);
+    });
+
+    it('translates b when a is empty', () => {
+      // Arrange
+      const a = emptyGraph();
+      const b = addAtom(emptyGraph(), 'C', { x: 1, y: 2, z: 3 });
+
+      // Act
+      const merged = mergeGraphs(a, b, { x: 10, y: 20, z: 30 });
+
+      // Assert
+      expect(merged.atoms).toHaveLength(1);
+      expect(merged.atoms[0]!).toEqual(
+        expect.objectContaining({
+          x: 11,
+          y: 22,
+          z: 33,
+        })
+      );
+    });
+
+    it('does not mutate either input graph', () => {
+      // Arrange
+      const a = addAtom(emptyGraph(), 'C', { x: 0, y: 0, z: 0 });
+      const b = addAtom(emptyGraph(), 'O', { x: 0, y: 0, z: 0 });
+      const snapshotA = JSON.stringify(a);
+      const snapshotB = JSON.stringify(b);
+
+      // Act
+      mergeGraphs(a, b, { x: 10, y: 10, z: 10 });
+
+      // Assert
+      expect(JSON.stringify(a)).toBe(snapshotA);
+      expect(JSON.stringify(b)).toBe(snapshotB);
+    });
+
+    it('produces deterministic output on repeated merges', () => {
+      // Arrange
+      const g0 = addAtom(emptyGraph(), 'C', { x: 0, y: 0, z: 0 });
+      const g1 = addAtom(emptyGraph(), 'H', { x: 1, y: 0, z: 0 });
+
+      // Act
+      const merged1 = mergeGraphs(g0, g1, { x: 5, y: 5, z: 0 });
+      const merged2 = mergeGraphs(g0, g1, { x: 5, y: 5, z: 0 });
+
+      // Assert
+      expect(JSON.stringify(merged1)).toBe(JSON.stringify(merged2));
+    });
+
+    it('handles graphs with multiple bonds', () => {
+      // Arrange
+      const g0 = emptyGraph();
+      const g1 = addAtom(g0, 'C', { x: 0, y: 0, z: 0 }); // a1
+      const g2 = addAtom(g1, 'C', { x: 1, y: 0, z: 0 }); // a2
+      const g3 = addAtom(g2, 'C', { x: 2, y: 0, z: 0 }); // a3
+      const g4 = bondAtoms(g3, g3.atoms[0]!.id, g3.atoms[1]!.id); // a1-a2
+      const g5 = bondAtoms(g4, g4.atoms[1]!.id, g4.atoms[2]!.id); // a2-a3
+
+      // Act
+      const merged = mergeGraphs(g5, g5, { x: 10, y: 0, z: 0 });
+
+      // Assert (counts are sums)
+      expect(merged.atoms).toHaveLength(6);
+      expect(merged.bonds).toHaveLength(4); // 2 from first + 2 from second
+    });
+
+    it('updates seq to account for all issued ids', () => {
+      // Arrange
+      const a = emptyGraph();
+      const a1 = addAtom(a, 'C', { x: 0, y: 0, z: 0 }); // a1, seq=1
+      const a2 = addAtom(a1, 'C', { x: 1, y: 0, z: 0 }); // a2, seq=2
+      const a3 = bondAtoms(a2, a2.atoms[0]!.id, a2.atoms[1]!.id); // b3, seq=3
+
+      const b = emptyGraph();
+      const b1 = addAtom(b, 'O', { x: 0, y: 0, z: 0 }); // a1, seq=1
+      const b2 = addAtom(b1, 'N', { x: 1, y: 0, z: 0 }); // a2, seq=2
+      const b3 = bondAtoms(b2, b2.atoms[0]!.id, b2.atoms[1]!.id); // b3, seq=3
+
+      // Act
+      const merged = mergeGraphs(a3, b3, { x: 0, y: 0, z: 0 });
+
+      // Assert (seq accounts for: a1, a2, b3 from first, a3, a4, b4 from second = 4 or higher)
+      expect(merged.seq).toBeGreaterThanOrEqual(4);
     });
   });
 });

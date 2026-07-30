@@ -421,4 +421,135 @@ describe('workspace', () => {
       expect(JSON.stringify(state)).toBe(snapshot);
     });
   });
+
+  describe('reduce: duplicate action', () => {
+    it('duplicates the graph with deterministic offset', () => {
+      // Arrange
+      let state = initialWorkspace();
+      state = reduce(state, { type: 'click-empty' }); // place C at origin
+      state = reduce(state, { type: 'click-empty' }); // place another
+
+      // Act
+      const before = state.graph.atoms.length;
+      state = reduce(state, { type: 'duplicate' });
+
+      // Assert
+      expect(state.graph.atoms.length).toBe(before * 2);
+    });
+
+    it('keeps copies disjoint (no overlap on x)', () => {
+      // Arrange
+      let state = initialWorkspace();
+      state = reduce(state, { type: 'click-empty' });
+      state = reduce(state, { type: 'click-empty' });
+
+      // Act
+      state = reduce(state, { type: 'duplicate' });
+
+      // Assert: original atoms on left, duplicates on right
+      const midAtom = state.graph.atoms[state.graph.atoms.length / 2];
+      const firstOriginal = state.graph.atoms[0];
+      expect(midAtom).toBeDefined();
+      expect(firstOriginal).toBeDefined();
+      // Duplicates should have a larger x coordinate than originals
+      if (midAtom && firstOriginal) {
+        expect(midAtom.x).toBeGreaterThan(firstOriginal.x);
+      }
+    });
+
+    it('is a no-op on empty graph', () => {
+      // Arrange
+      const state = initialWorkspace();
+      const snapshot = JSON.stringify(state.graph);
+
+      // Act
+      const result = reduce(state, { type: 'duplicate' });
+
+      // Assert
+      expect(JSON.stringify(result.graph)).toBe(snapshot);
+    });
+
+    it('pushes undo and clears redo', () => {
+      // Arrange
+      let state = initialWorkspace();
+      state = reduce(state, { type: 'click-empty' });
+
+      // Act
+      state = reduce(state, { type: 'duplicate' });
+
+      // Assert
+      expect(state.past.length).toBeGreaterThan(0);
+      expect(state.future).toHaveLength(0);
+    });
+
+    it('produces identical coordinates on repeated duplicates from same state', () => {
+      // Arrange
+      let state = initialWorkspace();
+      state = reduce(state, { type: 'click-empty' });
+      const baseState = state;
+
+      // Act
+      const dup1 = reduce(baseState, { type: 'duplicate' });
+      const dup2 = reduce(baseState, { type: 'duplicate' });
+
+      // Assert
+      expect(JSON.stringify(dup1.graph.atoms)).toBe(
+        JSON.stringify(dup2.graph.atoms)
+      );
+    });
+
+    it('undo restores pre-duplicate graph', () => {
+      // Arrange
+      let state = initialWorkspace();
+      state = reduce(state, { type: 'click-empty' });
+      const beforeAtomCount = state.graph.atoms.length;
+      state = reduce(state, { type: 'duplicate' });
+      expect(state.graph.atoms.length).toBe(beforeAtomCount * 2);
+
+      // Act
+      state = reduce(state, { type: 'undo' });
+
+      // Assert
+      expect(state.graph.atoms.length).toBe(beforeAtomCount);
+    });
+  });
+
+  describe('reduce: place tool + click-atom determinism', () => {
+    it('places bonded atom at deterministic coordinates from identical starting state', () => {
+      // Arrange: Set up identical starting states
+      const setupState = (): { state: any; carbId: string } => {
+        let state = initialWorkspace();
+        state = reduce(state, { type: 'click-empty' }); // place C
+        const carbId = state.graph.atoms[0]!.id;
+        state = reduce(state, { type: 'arm-element', symbol: 'H' });
+        return { state, carbId };
+      };
+
+      const run1 = setupState();
+      const run2 = setupState();
+
+      // Act: bond a new atom to the same clicked position twice
+      const result1 = reduce(run1.state, {
+        type: 'click-atom',
+        atomId: run1.carbId,
+      });
+      const result2 = reduce(run2.state, {
+        type: 'click-atom',
+        atomId: run2.carbId,
+      });
+
+      // Assert: both runs produce identical coordinates
+      const newAtom1 = result1.graph.atoms[1];
+      const newAtom2 = result2.graph.atoms[1];
+
+      expect(newAtom1).toBeDefined();
+      expect(newAtom2).toBeDefined();
+
+      if (newAtom1 && newAtom2) {
+        expect(newAtom1.x).toBe(newAtom2.x);
+        expect(newAtom1.y).toBe(newAtom2.y);
+        expect(newAtom1.z).toBe(newAtom2.z);
+      }
+    });
+  });
 });
