@@ -42,7 +42,12 @@ export const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an 
  * same hand travel carries less noise and needs less damping to feel steady.
  */
 export const PAN_GAIN = -7.5;
-export const ORBIT_GAIN = -8.5;
+/**
+ * Nudged up from -8.5. Small on purpose: a fist occludes its own fingers, so
+ * rotation carries more tracking noise than a pinch does, and a gain amplifies
+ * the noise along with the signal.
+ */
+export const ORBIT_GAIN = -9.5;
 export const DOLLY_GAIN = 14;
 
 /**
