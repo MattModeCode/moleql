@@ -41,7 +41,12 @@ export const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an 
  * thumb and index stay visible, where a fist occludes its own fingers — so the
  * same hand travel carries less noise and needs less damping to feel steady.
  */
-export const PAN_GAIN = -7.5;
+/**
+ * Cut 35% from -7.5. Panning overshot: a pinch tracks precisely enough that the
+ * hand expects the molecule to follow it, and at the old gain a small drag
+ * threw the structure past the edge of the viewport.
+ */
+export const PAN_GAIN = -4.875;
 /**
  * Nudged up from -8.5. Small on purpose: a fist occludes its own fingers, so
  * rotation carries more tracking noise than a pinch does, and a gain amplifies
