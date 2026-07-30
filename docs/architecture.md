@@ -158,6 +158,14 @@ centred on the camera's pivot does not merely look off — it *rotates* wrong.
 The stage also runs with depth culling off (`clipDist: 0`, `fogNear: 100`).
 NGL's defaults are tuned for proteins and slice a ten-atom molecule open.
 
+A third rule, learned the hard way: **NGL's `viewerControls` mixes accumulating
+and assigning methods behind one naming style.** `translate` and `spin` apply a
+delta; `rotate` and `center` overwrite. Nothing in the signature says which, and
+choosing wrong compiles, runs, and silently refuses to move — `orbit` built on
+`rotate` reset the scene orientation to a single frame's hand travel on every
+frame, so a fist-drag jittered around upright and never turned the molecule.
+`tests/viewer-camera.test.ts` pins the choice of call for each movement.
+
 Drag-to-bond suppresses NGL's trackball for the duration by setting
 `stage.mouseControls.disabled`. This is safe because NGL dispatches
 `signals.clicked` straight from its picking behaviour rather than through the

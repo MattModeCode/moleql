@@ -1,5 +1,5 @@
 import * as NGL from 'ngl';
-import { Box3, PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import { Box3, PerspectiveCamera, Vector3 } from 'three';
 import { ClickArbiter } from './click-arbiter';
 import { needsRefit } from './framing';
 import {
@@ -37,6 +37,15 @@ const DRAG_THRESHOLD_PX = 5;
  * viewport. These are the largest radius each mode draws for the elements in
  * the palette, rounded up.
  */
+/**
+ * Radians of orbit per unit of `orbit()`'s input.
+ *
+ * The gesture layer's input is already scaled to something drag-like by the
+ * classifier, and the spike this was ported from applied its rotation directly
+ * in radians. One keeps the two in step.
+ */
+const ORBIT_RADIANS_PER_UNIT = 1;
+
 const FRAME_PADDING_ANGSTROM: Record<Representation, number> = {
   'ball-and-stick': 0.8,
   'space-filling': 2,
@@ -334,10 +343,19 @@ export class MoleculeViewer {
    * dx/dy are fractions of the viewport (0 to 1 is a full drag across).
    */
   orbit(dxFraction: number, dyFraction: number): void {
-    const { width, height } = this.stage.viewer;
-    this.stage.viewerControls.rotate(
-      this.dragToQuaternion(dxFraction * width, dyFraction * height),
-    );
+    // `viewerControls.rotate` is an absolute setter, not a delta:
+    //
+    //   rotate (q) { this.viewer.rotationGroup.setRotationFromQuaternion(q) }
+    //
+    // Feeding it one frame's movement therefore *replaced* the orientation with
+    // a near-identity rotation on every frame, so a fist-drag jittered around
+    // upright instead of turning the molecule. `spin` accumulates — it is what
+    // auto-rotate already uses, and what makes that work — and it transforms
+    // the axis into the scene's local frame first, so these stay world axes.
+    //
+    // Horizontal hand travel yaws, vertical pitches, as a mouse orbit drag does.
+    this.stage.viewerControls.spin(new Vector3(0, 1, 0), dxFraction * ORBIT_RADIANS_PER_UNIT);
+    this.stage.viewerControls.spin(new Vector3(1, 0, 0), dyFraction * ORBIT_RADIANS_PER_UNIT);
   }
 
   /**
@@ -571,26 +589,4 @@ export class MoleculeViewer {
     this.fpsFrame = requestAnimationFrame(updateFps);
   }
 
-  /**
-   * Converts a screen-space mouse drag (in pixels) to a quaternion rotation.
-   * Approximates NGL's trackball behaviour.
-   */
-  private dragToQuaternion(distX: number, distY: number): Quaternion {
-    const rotateSpeed = this.stage.parameters.rotateSpeed;
-    const viewer = this.stage.viewer;
-
-    // Normalize to [-1, 1] range
-    const normalizedX = (distX / viewer.width) * rotateSpeed;
-    const normalizedY = (distY / viewer.height) * rotateSpeed;
-
-    // Create quaternions for each axis
-    const qx = new Quaternion();
-    qx.setFromAxisAngle(new Vector3(0, 1, 0), normalizedX);
-
-    const qy = new Quaternion();
-    qy.setFromAxisAngle(new Vector3(1, 0, 0), normalizedY);
-
-    // Combine: rotate around Y first, then X
-    return qx.multiplyQuaternions(qx, qy);
-  }
 }
