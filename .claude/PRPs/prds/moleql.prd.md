@@ -61,6 +61,7 @@ All targets below are **provisional** — they are set from the technical resear
 | Molecule identification hit rate (built structure resolves to a known name) | ≥ 95% for the 100 most common compounds | Automated test against a fixed compound list |
 | VSEPR classification correctness on main-group centres | 100% on a fixed reference set; zero confident-wrong answers on aromatics and metals | Automated test against a hand-checked geometry fixture set |
 | Formula search perceived responsiveness | Loading state visible within 200 ms; results within 5 s | Instrumented, measured against PubChem |
+| Wasted conformer solves | Zero — solves must equal molecules actually viewed | Instrumented counter compared against view events |
 | Unprompted return rate | ≥ 1 return session per tester within a week | Follow-up with usability testers |
 
 ## Open Questions
@@ -116,6 +117,48 @@ If a value cannot be placed honestly in one of these three sections, it does not
 
 **Stability**, for MVP, means exactly one thing: **valence-legal**. RDKit's `SanitizeMol()` / `DetectChemistryProblems()` returns a real pass/fail with a human-readable reason ("Explicit valence for atom # 1 N, 4, is greater than permitted"). That is honest, cheap, instant, and genuinely useful — it tells the user their structure is impossible and why. Thermodynamic stability is explicitly deferred.
 
+### Gesture Vocabulary
+
+Four gestures, specified in full. MediaPipe landmark indices below follow the standard 21-point hand model (0 = wrist, 4 = thumb tip, 8 = index tip, 12 = middle tip, 5 = index MCP, 17 = pinky MCP).
+
+| Gesture | Hands | Detection | Maps to |
+|---|---|---|---|
+| **Zoom** | Two | Euclidean distance between the two hand centroids; frame-to-frame delta drives the change | Dolly the camera. Inward = zoom out, outward = zoom in. Rate proportional to delta, clamped |
+| **Pinch-drag** | One | Thumb tip (4) within threshold of index tip (8) and middle tip (12) — the "minimum of thumb and two fingers" from the original brief. Pinch closed = engaged; released = disengaged | Translate the molecule. Hand displacement while pinched maps to pan in the camera plane |
+| **Palm rotate** | One | Palm normal computed from the wrist (0), index MCP (5), and pinky MCP (17) triangle; track its orientation change frame to frame | Rotate the molecule, following palm orientation directly. The precise, low-speed control path |
+| **Swipe spin** | One | Lateral centroid velocity above a threshold, sustained across a short frame window, with fingers extended | Angular impulse about the vertical axis, **magnitude proportional to swipe speed**, then inertial decay. The fast, imprecise path |
+
+**Arbitration — only one gesture is active at a time.** Without this the vocabulary fights itself: a pinch-drag involves hand translation, which reads as a slow swipe; a palm rotation moves the centroid, which perturbs the two-hand distance. Priority order, highest first:
+
+1. **Zoom** — requires two hands, so its presence is unambiguous and it wins outright.
+2. **Pinch-drag** — an explicit, deliberate pose; while pinched, no other gesture may fire.
+3. **Swipe spin** — velocity-gated, and requires extended fingers, which excludes a pinch.
+4. **Palm rotate** — the default one-handed state, and therefore the fallback.
+
+Once a gesture engages it holds until its own release condition is met, rather than yielding to a higher-priority match mid-motion. Switching gestures requires passing through the neutral state. This is less "smart" than continuous re-arbitration and considerably more predictable, which matters more.
+
+**Clutch.** Every gesture needs an engaged/disengaged distinction, and each solves it differently: zoom by requiring two hands, pinch by the pinch pose itself, swipe by a velocity threshold. Palm rotate is the hard one, because an open hand is also what an idle hand looks like — it needs an explicit engage (a dwell, or a defined active zone). Unsolved, palm rotate is the gesture most likely to make the app feel possessed.
+
+**Per-gesture tuning is per-gesture risk.** Each of the four carries its own threshold set — pinch distance, swipe velocity floor, rotation dead-zone, zoom sensitivity — and each needs validating against both intentional-motion and idle-hands video fixtures. The false-positive metric in the metrics table applies to the vocabulary as a whole, not per gesture.
+
+**Recommended sequencing, not a scope reduction.** All four ship. Build them in reliability order — zoom first (unambiguous, two-handed), then pinch-drag (explicit pose), then swipe (velocity-gated), then palm rotate (hardest clutch) — so the tuning approach is proven on the easy cases before meeting the one where idle and intent look identical. If Phase 0's spike shows palm rotate cannot be made reliable, that is a finding to act on, not a reason to hold the other three.
+
+### Information Display Model
+
+The molecule is the subject; data about it is on request. The viewport defaults to the structure and almost nothing else, and information lives in three tiers:
+
+| Tier | Contains | Behaviour |
+|---|---|---|
+| **Always on** | Molecular formula, compound name once identified, valence-invalid warning | A minimal, unobtrusive strip. Never hidden — a warning the user can turn off is a warning that fails |
+| **Toggleable overlays** | Bond angles, VSEPR shape labels, atom labels, charges, measurement annotations | Off by default. Toggled individually from the viewport. A user's choice **persists across sessions** — nobody wants to re-enable bond angles every launch |
+| **Detail screen** | Full computed descriptor set, retrieved PubChem data, isomer list, source attribution | A separate screen or slide-over panel, not competing with the 3D view |
+
+Anything on the detail screen can be **pinned** to the modelling screen as a persistent overlay. That is how a user builds their own heads-up display: someone studying geometry pins bond angles and VSEPR, someone studying polarity pins TPSA and LogP, and neither pays for the other's clutter.
+
+Two reasons this is a structural decision rather than a UI preference. First, the whole product thesis is spatial intuition, and a stats panel competing with the 3D view undercuts it — the failure mode of every research tool it is trying not to be. Second, it composes with lazy generation: **an overlay that is off is not computed.** VSEPR classification and bond-angle measurement only run when their overlay is enabled, so the default view is also the cheapest view.
+
+The valence warning is the deliberate exception to "off by default." An impossible structure must announce itself.
+
 ### Formula Input, Isomers, and Geometry Overlays
 
 Three requested features that share one theme: they are all easy to *describe* and each contains a specific trap.
@@ -129,6 +172,23 @@ The only maintained open-source structure generator is **MAYGEN** (MIT, Java, [r
 **The shippable feature is retrieval, not generation:** query PubChem for known compounds matching the formula, ranked by relevance, capped at a fixed number, with the cap stated in the UI. This is honest ("here are the known compounds with this formula"), fast, and covers essentially every formula a learner will type. Note the constraint discovered in research: PubChem formula search is **asynchronous** — it returns a `ListKey` that must be polled, with 2–4 s minimum latency. It cannot sit on the interactive path; it needs a background fetch with a visible loading state and a local cache.
 
 Above roughly C₁₀, the UI must say plainly that the known-compound list is a sample of a much larger isomer space, not the whole of it.
+
+**Lazy generation is a hard architectural rule, not an optimization.**
+
+Nothing expensive is computed until the user asks to see it. Typing C₆H₁₂O₆ returns a *list* — names, formulas, thumbnails at most. No 3D conformer is embedded, no force field is run, no descriptor set is computed until the user selects a specific isomer to view. Selecting a second isomer computes that one and no others.
+
+This matters more than it first appears. ETKDG embedding plus MMFF94 optimization is the single most expensive operation in the app, and a formula with 40 known compounds would mean 40 conformer solves — several seconds of blocked sidecar and wasted work for the 39 the user never looks at. The same rule applies everywhere the temptation recurs:
+
+| Trigger | Computed eagerly | Deferred until requested |
+|---|---|---|
+| Formula search | Names, formulas, CIDs from the PubChem result list | 3D coordinates, descriptors, VSEPR, bond angles |
+| Isomer switcher | The isomer list and its classification labels | The conformer for any isomer not currently displayed |
+| Stereoisomer enumeration | Nothing | The whole enumeration — only on explicit request |
+| Property panel | Cheap graph-derived values (formula, MW, valence check) | Anything needing a 3D conformer or a network call |
+
+Results are cached once computed, keyed by canonical SMILES, so switching back to a previously viewed isomer is instant. Cache, don't precompute.
+
+The user-visible consequence is that the app stays responsive on large result sets, and the honest one is that a formula returning many compounds costs the same as a formula returning one until the user actually explores.
 
 **Isomer classification — "state the type of isomer."**
 
@@ -164,10 +224,12 @@ The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (l
 | Must | Live valence validation with human-readable reason | The honest, achievable version of "stability" |
 | Must | 3D geometry generation from the built graph (ETKDG + MMFF94) | "Two H onto an O gives you *bent* water at 104.5°" is the payoff moment |
 | Must | Compound identification — resolve structure to name and synonyms | The "you built water!" recognition moment |
-| Must | Computed property panel (RDKit descriptors) | Honest, free, and the informational substance of the app |
+| Must | Computed property panel (RDKit descriptors), on a detail screen rather than always-visible | Honest, free, and the informational substance of the app — but not allowed to crowd the 3D view |
+| Must | Three-tier information model: always-on minimal strip, toggleable overlays off by default, detail screen | The molecule is the subject; data is on request. Also the cheapest default view, since a disabled overlay is not computed |
+| Should | Pin any detail-screen value as a persistent overlay; toggle state persists across sessions | Lets each user build the heads-up display their own study goal needs |
 | Must | Full mouse/keyboard camera control (orbit, zoom, pan) | Evidence says this is the *better* input path; it is not a fallback |
 | Must | Camera permission handling, and full app function with camera denied | Privacy and graceful degradation |
-| Should | Hand-gesture camera control: pinch-drag, palm-dome rotate, two-hand zoom | The differentiating feature — but Should, not Must, because the app must be complete without it |
+| Must | Full gesture vocabulary: two-hand zoom, pinch-drag translate, palm rotate, speed-proportional swipe spin | The differentiating feature and the reason the project exists. Stakeholder decision, 2026-07-30. See Gesture Vocabulary for detection, arbitration, and clutch design |
 | Should | Duplicate / copy a built molecule; multiple molecules in one scene | Explicit stakeholder request ("duplicate and add them in") |
 | Should | Save / load a built molecule locally | Losing work is unacceptable once building takes more than a minute |
 | Should | Common-compound presets (water, methane, benzene, caffeine…) | Onramp; also the automated test fixture set |
@@ -192,9 +254,9 @@ The minimum that tests the hypothesis:
 2. Valence validation with a readable reason.
 3. Computed property panel + compound name lookup.
 4. Mouse camera control that fully works.
-5. **One** gesture — two-hand zoom or pinch-drag rotate, whichever the spike proves most reliable — as the hypothesis probe.
+5. The full four-gesture vocabulary — zoom, pinch-drag, palm rotate, swipe spin — under strict arbitration.
 
-Shipping one well-tuned gesture beats shipping four unreliable ones. Four gestures multiply the false-positive surface and each needs its own tuning against the clutch problem. If one gesture does not feel good, four will not either, and we will have learned it four times as expensively.
+Gestures are the reason the project exists, so the MVP tests the real interaction rather than a sample of it. The cost is a four-way tuning surface and four clutch problems instead of one; the mitigations are strict single-active arbitration, building in reliability order, and holding the false-positive budget across the whole vocabulary rather than per gesture. Phase 0's spike exists to find out which of the four is hardest before any of it is production code.
 
 ### User Flow
 
@@ -203,9 +265,11 @@ Critical path — shortest route to value:
 1. Launch. Workspace, periodic-table palette on the left, empty 3D scene.
 2. Drag **O** into the scene. It appears as a single atom, properties panel shows what is knowable.
 3. Drag **H**, drop near the O — snaps into a bond. Repeat.
-4. Geometry solves. The molecule visibly relaxes into bent geometry. Panel updates: **Water**, H₂O, 18.02 g/mol, valence OK.
+4. Geometry solves. The molecule visibly relaxes into bent geometry. The always-on strip reads **Water · H₂O**, and nothing else clutters the view.
 5. Grab it with the mouse and turn it. See the bend from every angle.
-6. (Gesture path) Raise both hands; move them apart; the molecule zooms.
+6. Toggle bond angles on. **104.5°** appears. Toggle VSEPR on: *bent*. Both stay on next launch.
+7. Open the detail screen for the full descriptor set, or pin the two values worth keeping and dismiss the rest.
+8. (Gesture path) Raise both hands; move them apart; the molecule zooms.
 
 The moment in step 4 — a thing you assembled being *named back to you* — is the emotional core of the product. Everything else supports it.
 
@@ -233,6 +297,7 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 - **Gesture layer is strictly additive**: it emits the same camera-control events the mouse emits. Nothing downstream of the input layer knows or cares which produced them. This makes the "app works fully with camera denied" requirement automatic rather than a special case.
 - **Landmark smoothing is mandatory**: exponential moving average (α ≈ 0.5) or a Kalman filter. Raw MediaPipe landmarks jitter enough to make a molecule visibly tremble.
 - **The clutch problem needs an explicit design decision, not a threshold.** The app must distinguish "the user is manipulating" from "the user's hands happen to be in frame." Candidate approaches: an explicit engage pose, a confidence-gated dwell, or a defined active zone. Unsolved clutch design is the most likely cause of the app feeling broken.
+- **Lazy by default, cached after.** No conformer solve, descriptor computation, or network lookup happens until the user asks to see that specific thing. The sidecar interface is per-molecule and on-demand — there is deliberately no batch endpoint, because having one invites eager precomputation. Cache results keyed by canonical SMILES. See Formula Input for the full deferral table.
 - **Camera frames never leave the machine.** Processing is entirely local. Say so in the UI, at the permission prompt.
 - macOS requires `NSCameraUsageDescription` in Info.plist regardless of runtime permission plugins.
 
@@ -241,7 +306,9 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
 | Gestures feel bad — imprecise, fatiguing, false-firing | **High** | High | Spike first, before any product code. Ship one tuned gesture, not four. Keep mouse fully first-class so a gesture failure degrades the product instead of killing it |
-| Clutch problem unsolved — molecule moves when user didn't intend | High | High | Explicit engage/disengage design, validated against idle-hands video fixtures in the automated test suite |
+| Clutch problem unsolved — molecule moves when user didn't intend | High | High | Explicit engage/disengage design, validated against idle-hands video fixtures in the automated test suite. Sharpest for palm rotate, where an idle open hand and an engaged one look identical |
+| Gestures interfere with each other — pinch-drag reads as a slow swipe, palm rotation perturbs two-hand distance | **High** | High | Strict single-active arbitration with a documented priority order; an engaged gesture holds until its own release condition, and switching requires passing through neutral |
+| Four gestures quadruple the tuning surface (thresholds for pinch distance, swipe velocity, rotation dead-zone, zoom sensitivity) | High | Medium | Accepted as a stakeholder decision. Build in reliability order so the tuning method is proven on easy cases first; budget false positives across the vocabulary rather than per gesture |
 | Latency exceeds the ~100 ms "feels laggy" threshold | Medium | High | Budget is 35–70 ms realistic; instrument p95 from day one. Decouple inference rate from render rate; throttle rather than force 60 fps |
 | Python sidecar bloats bundle to 150–300 MB | High | Medium | Accepted cost for correct chemistry. Trim the RDKit build. Re-evaluate if RDKit.js gains 3D embedding |
 | Sidecar packaging/signing pain across platforms | Medium | Medium | macOS-only v1; PyInstaller spec pinned and CI-built early, not at release time |
@@ -285,8 +352,8 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 
 **Phase 0: Gesture spike**
 - **Goal**: Find out whether webcam gesture manipulation of a 3D object is pleasant or merely possible.
-- **Scope**: MediaPipe HandLandmarker + a spinning cube. Measure fps and p95 latency on the actual target laptop. Try pinch-drag, palm-dome, two-hand zoom. Try the clutch.
-- **Success signal**: A written verdict with numbers, plus a recommendation of which single gesture to ship. "It works" is not a verdict; "p95 latency 62 ms, two-hand zoom felt natural, palm-dome false-fired constantly" is.
+- **Scope**: MediaPipe HandLandmarker + a spinning cube. Measure fps and p95 latency on the actual target laptop. Prototype all four gestures — two-hand zoom, pinch-drag, palm rotate, swipe spin — and deliberately try to make them interfere with each other. Test the clutch, especially for palm rotate.
+- **Success signal**: A written verdict with numbers, per gesture, plus a first pass at arbitration thresholds. "It works" is not a verdict; "p95 latency 62 ms, two-hand zoom felt natural, palm rotate false-fired constantly at rest and needs an explicit engage" is.
 
 **Phase 1: Chemistry spike**
 - **Goal**: Prove the chemistry pipeline and settle the sidecar question.
@@ -314,14 +381,14 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 - **Success signal**: 95% of a 100-common-compound fixture set resolves to the correct name; every invalid structure produces a readable reason.
 
 **Phase 6: Property panel**
-- **Goal**: Present chemistry honestly.
-- **Scope**: Three-section panel per the honesty contract; source attribution; error bounds on anything estimated.
-- **Success signal**: A chemist reviewing the panel finds nothing overstated.
+- **Goal**: Present chemistry honestly, without crowding the molecule.
+- **Scope**: Three-section honesty contract (computed / retrieved / estimated) rendered on a detail screen. Always-on minimal strip: formula, name, valence warning. Toggleable overlay framework with per-overlay state persisted across sessions. Pin-to-viewport mechanism. Source attribution; error bounds on anything estimated.
+- **Success signal**: A chemist reviewing the panel finds nothing overstated, **and** the default viewport shows the molecule with only formula, name, and any valence warning visible.
 
 **Phase 7: Gesture layer**
-- **Goal**: The differentiating feature, done once and done well.
-- **Scope**: One gesture. Clutch engage/disengage. EMA smoothing. Latency instrumentation. Gesture test fixtures including idle-hands false-positive recordings. Camera-denied path verified.
-- **Success signal**: ≥ 90% precision, ≤ 1 false positive per 60 s idle, p95 latency < 80 ms.
+- **Goal**: The full four-gesture vocabulary, arbitrated so it does not fight itself.
+- **Scope**: Two-hand zoom, pinch-drag translate, palm rotate, speed-proportional swipe spin. Strict single-active-gesture arbitration with the documented priority order and neutral-state transitions. Per-gesture clutch, with explicit engage for palm rotate. EMA smoothing. Latency instrumentation. Test fixtures covering each gesture plus idle-hands recordings for false positives. Camera-denied path verified. Build in reliability order: zoom, pinch, swipe, palm rotate.
+- **Success signal**: ≥ 90% precision per gesture; ≤ 1 false positive per 60 s idle **across the whole vocabulary**; p95 latency < 80 ms; and no gesture fires while another is engaged.
 
 **Phase 8: Usability test**
 - **Goal**: Test the hypothesis rather than assume it.
@@ -340,13 +407,39 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 
 **Phase 11: Formula input + isomers**
 - **Goal**: Type a formula, explore what exists with it.
-- **Scope**: Formula parser and validator. Async PubChem formula search with ListKey polling, loading state, and cache. Ranked, capped result list with the cap disclosed. Isomer switcher in the viewer. Constitutional-vs-stereo classification by canonical SMILES and InChI layer comparison, plus R/S and E/Z labels. **First task: resolve the `EnumerateStereoisomers` dispute** — it determines whether stereo enumeration is 50 lines of our code or one import.
-- **Success signal**: C₄H₁₀ returns butane and isobutane, correctly labelled constitutional isomers, switchable in 3D. A large formula returns a capped list that visibly says it is a sample rather than the complete isomer space.
+- **Scope**: Formula parser and validator. Async PubChem formula search with ListKey polling, loading state, and cache. Ranked, capped result list with the cap disclosed. Isomer switcher in the viewer. Constitutional-vs-stereo classification by canonical SMILES and InChI layer comparison, plus R/S and E/Z labels. **Lazy generation throughout** — the result list is metadata only; conformers are solved on selection and cached. **First task: resolve the `EnumerateStereoisomers` dispute** — it determines whether stereo enumeration is 50 lines of our code or one import.
+- **Success signal**: C₄H₁₀ returns butane and isobutane, correctly labelled constitutional isomers, switchable in 3D. A large formula returns a capped list that visibly says it is a sample rather than the complete isomer space. **Instrumented proof of laziness: a formula returning 40 compounds triggers exactly one conformer solve when the user opens one result, and zero before that.**
 
 **Phase 12: Proteins**
 - **Goal**: The deferred half of the vision.
 - **Scope**: RCSB search-by-name, UniProt accession resolution, AlphaFold fetch, Mol\* for large structures, pLDDT confidence surfaced as predicted-not-measured.
 - **Success signal**: Typing "hemoglobin" renders a structure that can be manipulated at ≥ 30 fps.
+
+### Phase Dependency Graph
+
+```mermaid
+flowchart TD
+  P0[0 · Gesture spike<br/>throwaway] --> GATE{2 · Decision gate<br/>gestures live or dead?}
+  P1[1 · Chemistry spike<br/>throwaway] --> GATE
+  GATE --> P3[3 · App shell + viewer<br/>mouse control complete]
+  P3 --> P4[4 · Builder UI]
+  P3 --> P5[5 · Chemistry integration]
+  P4 --> P7[7 · Gesture layer<br/>one tuned gesture]
+  P5 --> P6[6 · Property panel<br/>honesty contract]
+  P6 --> P7
+  P7 --> P8{8 · Usability test<br/>validate or kill hypothesis}
+  P8 --> P9[9 · Playground polish]
+  P8 --> P10[10 · Geometry overlays<br/>bond angles + VSEPR]
+  P8 --> P11[11 · Formula input + isomers]
+  P9 --> P12[12 · Proteins]
+
+  style GATE fill:#4a3b00,stroke:#c9a227,color:#fff
+  style P8 fill:#4a3b00,stroke:#c9a227,color:#fff
+  style P0 fill:#3a2a3a,stroke:#a06ba0,color:#fff
+  style P1 fill:#3a2a3a,stroke:#a06ba0,color:#fff
+```
+
+Purple nodes are throwaway spikes whose only deliverable is a decision. Amber nodes are gates where the project is allowed to change direction — including stopping.
 
 ### Parallelism Notes
 
@@ -363,7 +456,7 @@ Phases 0 and 1 are the two independent unknowns and must run concurrently and *f
 | Chemistry runtime | Bundled Python + RDKit sidecar | RDKit.js WASM, OpenBabel WASM, server API | RDKit.js lacks 3D embedding and force fields; Pyodide cannot host RDKit; OpenBabel WASM is ~50 MB, GPL-3.0, and its npm package is dead. A server API would break local-first |
 | Hand tracking | MediaPipe Tasks Vision | TF.js hand-pose-detection, Leap Motion, Apple Vision | Commodity webcam requirement rules out Leap hardware; cross-platform rules out Apple Vision; MediaPipe is the best-supported and is Apache 2.0 |
 | Gesture recognition | Hand-written from landmark geometry | MediaPipe GestureRecognizer, custom-trained model | The built-in recognizer ships only 7 static poses (thumbs up/down, peace, point, fist, wave, ILY) — none of the ones wanted. Model Maker training is premature before the spike |
-| Gesture count in MVP | One | Four, as originally specified | Each gesture multiplies false-positive surface and tuning cost. Prove the interaction once |
+| Gesture count in MVP | **Four — full vocabulary** | One tuned gesture | Stakeholder override, 2026-07-30. The analysis that argued for one still stands (each gesture multiplies false-positive surface and tuning cost), but gestures are the reason the project exists and shipping a single one would not test the actual product. Mitigated by strict arbitration, build-in-reliability-order sequencing, and a vocabulary-wide false-positive budget rather than a per-gesture one |
 | "Stability" definition | Valence-legal, via `SanitizeMol()` | Thermodynamic, xTB/GFN2 energy | The only definition that is cheap, honest, instant, and pedagogically useful. No WASM xTB exists |
 | Melting point | Excluded from v1 | Show with error bars, show bare | ±40 °C RMSE fails the honesty contract as a headline stat |
 | Mouse input status | First-class, complete | Gesture-primary with mouse fallback | Published SUS evidence puts gesture at 56.5 vs mouse 72.4. Designing gesture-primary contradicts the evidence |
@@ -371,6 +464,8 @@ Phases 0 and 1 are the two independent unknowns and must run concurrently and *f
 | Builder UI | Custom-built | Ketcher, JSME, Kekule.js | All are 2D and none has a periodic-table palette. This is the one place custom code is genuinely warranted |
 | Formula → structures | Retrieve known compounds from PubChem, ranked and capped | Exhaustive enumeration via MAYGEN, MOLGEN, SURGE | C₂₀H₄₂ has ~600,000 constitutional isomers. MAYGEN is MIT but unmaintained and drags in a JVM; SURGE is dead; MOLGEN is non-redistributable. Retrieval is honest, fast, and covers real learner input |
 | Formula search execution | Async with polling + cache | Synchronous on the interactive path | PubChem formula search returns a `ListKey` requiring polling, 2–4 s minimum. It cannot block the UI |
+| Information density | Three tiers — minimal always-on strip, toggleable overlays off by default, detail screen with pin-to-viewport | Full property panel always visible | A stats panel competing with the 3D view undercuts the spatial-intuition thesis and reproduces the research tools this is trying not to be. Also cheaper: a disabled overlay is not computed. Valence warnings are the exception and are never hidden |
+| Conformer and descriptor computation | Lazy — on view, per molecule, cached by canonical SMILES | Precompute the whole result set | ETKDG + MMFF94 is the most expensive operation in the app. A 40-result formula would mean 40 solves for the ~1 the user looks at. No batch sidecar endpoint exists, deliberately |
 | Isomer classification depth | Constitutional-vs-stereo + R/S + E/Z first; subtypes later | Full taxonomy immediately | The first set is reliable RDKit and InChI-layer work. Chain/positional/functional needs custom graph heuristics that we would own and maintain |
 | VSEPR scope | Main-group elements only, explicit "not applicable" otherwise | Classify everything | Aromatic heteroatoms delocalize lone pairs and transition metals need crystal field theory. A confident wrong shape is worse than an honest refusal |
 
