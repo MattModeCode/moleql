@@ -132,6 +132,83 @@ function attachSmokeCheck(window: BrowserWindow): void {
         );
         await settleFor(2500);
       }
+      // MOLEQL_SMOKE=overlays switches both overlays on. They start off, so the
+      // one thing they can get wrong — labels large enough to bury the molecule
+      // they annotate — is invisible to every other smoke run.
+      if (process.env.MOLEQL_SMOKE === 'overlays') {
+        await window.webContents.executeJavaScript(
+          `for (const id of ['overlay-bond-angles', 'overlay-vsepr', 'overlay-lone-pairs']) {
+             const box = document.getElementById(id);
+             if (box && !box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); }
+           }
+           true`,
+        );
+        await settleFor(3500);
+      }
+      // MOLEQL_SMOKE=rotate spins the molecule half a turn and captures it
+      // mid-rotation. Auto-rotate is a pure spin about the camera's pivot, so a
+      // molecule that is properly centred stays put and one that is not swings
+      // across the viewport — which is the difference a still screenshot of a
+      // stationary scene cannot show.
+      // panmouse pans, then rotates with the mouse rather than the turntable.
+      // NGL binds left-drag straight to its own trackball, so this is the one
+      // rotation path that never enters the viewer unless it is rebound.
+      if (process.env.MOLEQL_SMOKE === 'panmouse') {
+        await window.webContents.executeJavaScript(
+          `(() => {
+             const canvas = document.querySelector('#viewport canvas');
+             const fire = (type, x, y, button) => canvas.dispatchEvent(new MouseEvent(type, {
+               clientX: x, clientY: y, button, buttons: button === 2 ? 2 : 1,
+               bubbles: true, cancelable: true,
+             }));
+             const x0 = canvas.getBoundingClientRect().left + 300;
+             const y0 = 400;
+             fire('mousedown', x0, y0, 2);
+             for (let i = 1; i <= 12; i += 1) fire('mousemove', x0 - i * 14, y0 - i * 6, 2);
+             fire('mouseup', x0 - 168, y0 - 72, 2);
+             // Now a left-drag: a half turn or so of mouse rotation.
+             fire('mousedown', x0, y0, 0);
+             for (let i = 1; i <= 20; i += 1) fire('mousemove', x0 + i * 6, y0, 0);
+             fire('mouseup', x0 + 120, y0, 0);
+           })(), true`,
+        );
+        await settleFor(1200);
+      }
+      if (process.env.MOLEQL_SMOKE === 'rotate' || process.env.MOLEQL_SMOKE === 'panrotate') {
+        // panrotate drags the molecule off the pivot first. That is the case
+        // that was broken: rotation orbits the viewport centre, so a panned
+        // molecule swings along an arc instead of turning in place.
+        if (process.env.MOLEQL_SMOKE === 'panrotate') {
+          // Real DOM events on the canvas: NGL's MouseObserver listens there,
+          // and OS-level synthesized input did not reach it.
+          await window.webContents.executeJavaScript(
+            `(() => {
+               const canvas = document.querySelector('#viewport canvas');
+               const fire = (type, x, y) => canvas.dispatchEvent(new MouseEvent(type, {
+                 clientX: x, clientY: y, button: 2, buttons: 2,
+                 bubbles: true, cancelable: true,
+               }));
+               const x0 = canvas.getBoundingClientRect().left + 300;
+               const y0 = 400;
+               fire('mousedown', x0, y0);
+               for (let i = 1; i <= 12; i += 1) fire('mousemove', x0 - i * 14, y0 - i * 6);
+               fire('mouseup', x0 - 168, y0 - 72);
+             })(), true`,
+          );
+          await settleFor(800);
+        }
+        await window.webContents.executeJavaScript(
+          `(() => {
+             const speed = document.getElementById('autorotate-speed');
+             speed.value = '60';
+             speed.dispatchEvent(new Event('input'));
+             const box = document.getElementById('autorotate-enabled');
+             if (!box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); }
+           })(), true`,
+        );
+        // Five of these seconds are the idle delay before the turntable starts.
+        await settleFor(8000);
+      }
       await finish();
     })();
   });

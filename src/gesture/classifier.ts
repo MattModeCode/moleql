@@ -29,6 +29,33 @@ export const Q_SLOW = 0.08; // slow quality smoothing factor
 export const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an artifact
 
 /**
+ * Output gains: how much camera movement a unit of hand travel buys.
+ *
+ * These are NOT in the same category as the constants above. Everything above
+ * decides *whether* a pose is held, so changing one changes what the classifier
+ * fires on and invalidates the 60 s idle test, which counts false activations.
+ * A gain is applied after that decision and cannot affect it, so these are
+ * tunable on feel alone.
+ *
+ * Pan sits below rotate because a pinch tracks more precisely than a fist —
+ * thumb and index stay visible, where a fist occludes its own fingers — so the
+ * same hand travel carries less noise and needs less damping to feel steady.
+ */
+/**
+ * Cut 35% from -7.5. Panning overshot: a pinch tracks precisely enough that the
+ * hand expects the molecule to follow it, and at the old gain a small drag
+ * threw the structure past the edge of the viewport.
+ */
+export const PAN_GAIN = -4.875;
+/**
+ * Nudged up from -8.5. Small on purpose: a fist occludes its own fingers, so
+ * rotation carries more tracking noise than a pinch does, and a gain amplifies
+ * the noise along with the signal.
+ */
+export const ORBIT_GAIN = -9.5;
+export const DOLLY_GAIN = 14;
+
+/**
  * Reject impossible per-frame jumps — tracking glitches, not hands.
  * The budget scales with elapsed time: a fixed per-frame cap silently rejects
  * real motion whenever a frame is dropped and the next one covers twice the distance,
@@ -220,7 +247,7 @@ export class GestureClassifier {
         if (Math.abs(delta) <= MAX_STEP_PER_SEC * Math.min(dtSeconds, 0.1)) {
           // Only emit if motion passed the step validation
           if (delta !== 0) {
-            command = { kind: 'dolly', delta: delta * 14 };
+            command = { kind: 'dolly', delta: delta * DOLLY_GAIN };
           }
         }
       }
@@ -237,7 +264,7 @@ export class GestureClassifier {
         // Only emit a command if the motion was not rejected by step()
         if (dx !== 0 || dy !== 0) {
           // Preview is mirrored, so negate the deltas.
-          command = { kind: 'pan', dx: dx * -9, dy: dy * -9 };
+          command = { kind: 'pan', dx: dx * PAN_GAIN, dy: dy * PAN_GAIN };
         }
       }
       this.state.prevPinchC = c;
@@ -256,7 +283,7 @@ export class GestureClassifier {
         // Only emit a command if the motion was not rejected by step()
         if (dx !== 0 || dy !== 0) {
           // Preview is mirrored, so negate the deltas.
-          command = { kind: 'orbit', dx: dx * -7, dy: dy * -7 };
+          command = { kind: 'orbit', dx: dx * ORBIT_GAIN, dy: dy * ORBIT_GAIN };
         }
       }
       this.state.prevFistC = c;

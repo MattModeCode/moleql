@@ -126,14 +126,139 @@ class MoleculeViewer {
   constructor(container: HTMLElement)
   loadMolBlock(molblock: string): Promise<void>   // replaces what is displayed
   clear(): void
-  autoView(): void
+  autoView(): void                                       // always re-fits
+  resize(): void                                         // after a layout change, e.g. focus mode
   orbit(dxFraction: number, dyFraction: number): void   // fractions of viewport, as a mouse drag would
   pan(dxFraction: number, dyFraction: number): void
   dolly(delta: number): void                             // + zooms in
   spinYaw(radians: number): void
+  onAtomClick(listener: (index: number | null) => void): void
+  onAtomDoubleClick(listener: (index: number) => void): void
+  onAtomDrag(listener: (from: number, to: number) => void): void
   onUserInput(listener: () => void): void                // mouse/keyboard activity, for auto-rotate
   readonly fps: number
   dispose(): void
+}
+```
+
+Two rules here are load-bearing, and both exist because a molecule that is not
+centred on the camera's pivot does not merely look off — it *rotates* wrong.
+
+1. **Every load re-centres.** NGL rotates the scene about the last point the
+   camera was centred on, not about what is on screen. Centring once left every
+   subsequently built molecule orbiting the first one's centroid and swinging
+   through the clipping planes. Zoom, unlike centring, is only refreshed when
+   `needsRefit` says the structure outgrew its framing — a full auto-view per
+   atom placed is its own bug.
+2. **The bounding box is padded before framing.** NGL measures atom centres, so
+   the box stops halfway through the outermost atom. The padding is
+   per-representation, since space-filling draws atoms several times larger than
+   ball-and-stick.
+
+The stage also runs with depth culling off (`clipDist: 0`, `fogNear: 100`).
+NGL's defaults are tuned for proteins and slice a ten-atom molecule open.
+
+A third rule, learned the hard way: **`orbit` and `pan` go through
+`stage.trackballControls`, the same layer the mouse uses. Not
+`viewerControls`.** The lower layer has three traps, and all three are silent —
+the code compiles, runs, raises nothing, and misbehaves only under a hand:
+
+- `viewerControls.rotate` *assigns* the orientation rather than adding to it, so
+  a per-frame delta pins the molecule near upright.
+- `viewerControls.spin` maps its axis through `rotationGroup.matrix`, which
+  three only rebuilds at render time. Two spins in one frame therefore derive
+  the second axis from a matrix that predates the first, injecting roll every
+  frame — visible as vibration, and it leaves the scene disagreeing with the
+  mouse trackball about which way is up.
+- `viewerControls.translate` adds its vector to the translation group, which
+  sits *inside* the rotation group, so a screen-space pan is read in the scene's
+  rotated frame and drifts further off-axis the more the molecule is turned.
+
+`trackballControls.rotate` composes both axes into one quaternion and applies it
+via `applyMatrix`; `trackballControls.pan` folds in the inverse scene rotation
+and the camera basis, and derives the pixels-to-world scale for both
+projections. `tests/viewer-camera.test.ts` pins the choice of call for each
+movement. `spinYaw` may keep using `spin` because it is one call per frame.
+
+**The trackball's two arguments do not share a sign convention.** NGL's camera
+sits on -Z looking back at the origin, so its world rotation is already a half
+turn about Y — which cancels the half turn `_getCameraRotation` multiplies in,
+leaving the transform an identity. Its x therefore runs screen-left while its y
+already matches, so `pan` and `rotate` negate x and not y. Getting this wrong
+inverts a drag on one axis only.
+
+**Rotation is corrected to turn the molecule in place** (`aboutTheMolecule`).
+NGL's pivot is the scene origin, which the camera looks straight down, so the
+pivot is always the centre of the viewport rather than the centre of the
+structure. `center()` lines the two up at load and a pan immediately separates
+them again, because panning moves the structure and not the camera. Every
+rotation after that swings the molecule along an arc — mouse, gesture and idle
+turntable alike, since all three rotate the same group. So a rotation records
+where the structure sat, rotates, and translates back by however far it was
+carried. With no pan the offset is zero and the correction costs nothing.
+
+The correction can only reach rotations that pass through the viewer, and the
+mouse's does not — NGL binds `drag-left` straight to `MouseActions.rotateDrag`.
+`setupMouseRotation` rebinds that one trigger to the same wrapped call, which is
+what stops the mouse and the gesture layer behaving differently after a pan.
+Every other binding is left as the preset defines it.
+
+Overlay labels set `fixedSize`, passed at the **top level** of the `Shape`
+parameters — `getBufferList()` hands the whole parameter object to the buffer,
+and the `labelParams` field the typings advertise for this is a dead default
+that nothing reads. Without `fixedSize` a label is a world-space object, so
+framing a small molecule magnifies the annotation along with it and the text
+ends up wider than the molecule. `LABEL_SIZE` is therefore in screen units.
+
+Drag-to-bond suppresses NGL's trackball for the duration by setting
+`stage.mouseControls.disabled`. This is safe because NGL dispatches
+`signals.clicked` straight from its picking behaviour rather than through the
+mouse actions, so plain clicking keeps working throughout.
+
+### `src/viewer/framing.ts`
+
+```ts
+REFIT_TOLERANCE: number                                        // 0.25
+needsRefit(previousRadius: number | null, nextRadius: number): boolean
+```
+
+### `src/viewer/click-arbiter.ts`
+
+Holds a single atom click for `DOUBLE_CLICK_MS` so a double click can cancel it.
+Without this the first click of a double click runs the place tool, bonding a
+new atom to the one the second click is about to erase. Clicks on empty space
+are emitted at once — they have no double-click meaning.
+
+```ts
+DOUBLE_CLICK_MS: number                                        // 250
+class ClickArbiter {
+  constructor(handlers: ClickArbiterHandlers, timers?: ClickArbiterTimers)
+  click(atomIndex: number | null): void
+  dispose(): void
+}
+```
+
+### `src/shell/shell-state.ts`
+
+Which rail disclosures are open, and whether focus mode is on. Persisted through
+an injected store under the `shell` preferences key, except `focusMode`, which
+is session-only: launching into a UI with no visible controls is a surprise, for
+the same reason gestures are opt-in per session.
+
+```ts
+type SectionId = 'palette' | 'settings' | 'library' | 'formula'
+SECTION_IDS: readonly SectionId[]
+DEFAULT_SHELL: ShellState                                      // palette open, rest closed
+class Shell {
+  constructor(store?: ShellStore)
+  readonly state: ShellState
+  readonly focusMode: boolean
+  isOpen(id: SectionId): boolean
+  toggle(id: SectionId): ShellState
+  setOpen(id: SectionId, open: boolean): ShellState
+  setFocusMode(on: boolean): ShellState
+  toggleFocusMode(): ShellState
+  hydrate(persisted: Partial<ShellState> | null): ShellState
 }
 ```
 
@@ -187,7 +312,7 @@ where it is not the band widens until it visibly stops being useful.
 ### `src/overlays/overlay-state.ts`
 
 ```ts
-interface OverlayState { readonly bondAngles: boolean; readonly vsepr: boolean }
+interface OverlayState { readonly bondAngles: boolean; readonly vsepr: boolean; readonly lonePairs: boolean }
 type OverlayKind = keyof OverlayState
 class Overlays {
   constructor(store?: OverlayStore)
@@ -199,8 +324,18 @@ class Overlays {
 }
 ```
 Off by default, deliberately. Persisted state survives a relaunch. An overlay that is off
-is not computed, so the default view is also the cheapest view. Only bond angles and VSEPR
-classification are currently toggleable; either can be pinned to the viewing screen.
+is not computed, so the default view is also the cheapest view.
+
+`lonePairs` reads the *same* `vsepr` verdict the shape overlay does — a shape name is
+derived from steric number minus bonded atoms, so the lone-pair count is already in that
+payload. It therefore shares the cache slot and never issues a second sidecar call:
+switching both on costs one call, and switching the second on after the first is free.
+When one of the pair resolves, it hands the result to the other if that one is also on.
+
+Labels carry an optional `lift` in Ångström, because a shape name and its lone pairs both
+belong to the same centre atom and would otherwise draw on top of each other. Lone pairs
+are written as colons rather than bullets: NGL renders from an ASCII signed-distance font
+atlas, and U+2022 comes out as tofu — a colon is two dots, which is the notation anyway.
 
 ### `src/metrics/collector.ts`
 

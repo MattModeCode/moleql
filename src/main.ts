@@ -27,10 +27,11 @@ import { GesturePipeline, type GestureCommand } from './gesture/pipeline';
 import { IsomerSwitcher } from './isomers/switcher';
 import { LibraryView } from './library/library-view';
 import { MetricsCollector } from './metrics/collector';
-import { Overlays, type OverlayKind, type OverlayState } from './overlays/overlay-state';
+import { Overlays, type OverlayState } from './overlays/overlay-state';
 import { PropertyPanel } from './panel/property-panel';
 import { MoleculeStrip } from './panel/strip';
 import { PRESETS } from './presets';
+import { Shell, type SectionId, type ShellState } from './shell/shell-state';
 import type { StoredGraph } from './shared/protocol';
 import { AutoRotate } from './viewer/autorotate';
 import {
@@ -43,6 +44,7 @@ const PREF_AUTOROTATE_ENABLED = 'autorotate.enabled';
 const PREF_AUTOROTATE_SPEED = 'autorotate.degPerSec';
 const PREF_OVERLAYS = 'overlays';
 const PREF_REPRESENTATION = 'representation';
+const PREF_SHELL = 'shell';
 const DEFAULT_SPEED_DEG_PER_SEC = 12;
 const TOAST_MS = 6000;
 
@@ -70,9 +72,20 @@ const elements = {
   gestureEnabled: required<HTMLInputElement>('gesture-enabled'),
   overlayBondAngles: required<HTMLInputElement>('overlay-bond-angles'),
   overlayVsepr: required<HTMLInputElement>('overlay-vsepr'),
+  overlayLonePairs: required<HTMLInputElement>('overlay-lone-pairs'),
   representationSelect: required<HTMLSelectElement>('representation-select'),
   libraryContainer: required<HTMLElement>('library'),
   formulaSearchContainer: required<HTMLElement>('formula-search'),
+  focusToggle: required<HTMLButtonElement>('focus-toggle'),
+  focusExit: required<HTMLButtonElement>('focus-exit'),
+};
+
+/** The collapsible body each rail header controls. */
+const sectionBodies: Record<SectionId, HTMLElement> = {
+  palette: elements.palette,
+  settings: elements.settings,
+  library: elements.libraryContainer,
+  formula: elements.formulaSearchContainer,
 };
 
 /** Transient, non-blocking messages. Failures are reported, never swallowed. */
@@ -106,13 +119,33 @@ const overlays = new Overlays({
   write: (state) => void window.moleql.prefs.set(PREF_OVERLAYS, state),
 });
 
-/** The two overlays' labels are kept apart so either can be cleared alone. */
-const overlayLabels: Record<OverlayKind, readonly ViewerLabel[]> = {
+/**
+ * The text overlays' labels, kept apart so either can be cleared alone.
+ *
+ * Lone pairs are absent because they are no longer text. They are drawn
+ * geometry now, and the viewer owns them on their own layer.
+ */
+const overlayLabels: Record<'bondAngles' | 'vsepr', readonly ViewerLabel[]> = {
   bondAngles: [],
   vsepr: [],
 };
 
 function renderOverlay(data: OverlayData): void {
+  if (data.kind === 'lonePairs') {
+    // A count, not a position. Where a pair sits depends on where its atom's
+    // bonds currently point, and the viewer is the only module holding the
+    // coordinates — so it works that out and this passes on what VSEPR said.
+    viewer.showLonePairs(
+      data.value === null
+        ? []
+        : data.value.centres
+            // A centre VSEPR declines has no lone-pair count to report either,
+            // and an atom with none has nothing to draw.
+            .filter((centre) => centre.applicable && (centre.lonePairs ?? 0) > 0)
+            .map((centre) => ({ atom: centre.atomIndex, count: centre.lonePairs ?? 0 })),
+    );
+    return;
+  }
   if (data.kind === 'bondAngles') {
     overlayLabels.bondAngles =
       data.value === null
@@ -132,7 +165,10 @@ function renderOverlay(data: OverlayData): void {
             .filter((centre) => centre.applicable && centre.shape !== null)
             .map((centre) => ({
               atoms: [centre.atomIndex],
-              text: `${centre.symbol}: ${centre.shape ?? ''}`,
+              // The shape alone. The atom it belongs to is the one the label
+              // sits on, and repeating its symbol only makes the string longer
+              // — which on a small molecule is what buries the structure.
+              text: centre.shape ?? '',
             }));
   }
   viewer.showLabels([...overlayLabels.bondAngles, ...overlayLabels.vsepr]);
@@ -220,7 +256,81 @@ viewer.onAtomClick((atomIndex) => {
   dispatch({ type: 'click-atom', atomId: atom.id });
 });
 
+/**
+ * Double click erases. The single click that began the pair is withheld by the
+ * viewer, so this never has to undo a placement first.
+ */
+viewer.onAtomDoubleClick((atomIndex) => {
+  const atom = workspace.graph.atoms[atomIndex];
+  if (!atom) return;
+  dispatch({ type: 'erase-atom', atomId: atom.id });
+});
+
+/** Drag from one atom onto another to bond them, whatever tool is armed. */
+viewer.onAtomDrag((fromIndex, toIndex) => {
+  const from = workspace.graph.atoms[fromIndex];
+  const to = workspace.graph.atoms[toIndex];
+  if (!from || !to) return;
+  dispatch({ type: 'bond-atoms', aId: from.id, bId: to.id });
+});
+
 viewer.onUserInput(() => autoRotate.noteActivity());
+
+// ---------- the rail: collapsible sections and focus mode ----------
+
+const shell = new Shell({
+  read: () => null,
+  write: (state) => {
+    void window.moleql.prefs.set(PREF_SHELL, { open: state.open }).catch(() => {
+      toast('could not save which panels are open', 'warning');
+    });
+  },
+});
+
+const sectionHeaders = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('.rail-header[data-section]'),
+);
+
+function renderShell(): void {
+  for (const [id, body] of Object.entries(sectionBodies) as Array<[SectionId, HTMLElement]>) {
+    const open = shell.isOpen(id);
+    body.hidden = !open;
+    const header = sectionHeaders.find((button) => button.dataset.section === id);
+    header?.setAttribute('aria-expanded', String(open));
+  }
+
+  const focused = shell.focusMode;
+  document.body.classList.toggle('focus-mode', focused);
+  elements.focusToggle.setAttribute('aria-pressed', String(focused));
+  elements.focusExit.hidden = !focused;
+  // The grid changed shape, and NGL only re-reads its canvas size on a window
+  // resize — which this is not.
+  viewer.resize();
+}
+
+for (const header of sectionHeaders) {
+  const id = header.dataset.section as SectionId | undefined;
+  if (!id || !(id in sectionBodies)) continue;
+  header.addEventListener('click', () => {
+    shell.toggle(id);
+    renderShell();
+  });
+}
+
+function setFocusMode(on: boolean): void {
+  if (on) {
+    // Focus mode is "the molecule and nothing else", and the property panel is
+    // a full-height slide-over. Leaving it open would defeat the point.
+    controller.setPanelOpen(false);
+  }
+  shell.setFocusMode(on);
+  renderShell();
+  autoRotate.noteActivity();
+  (on ? elements.focusExit : elements.focusToggle).focus();
+}
+
+elements.focusToggle.addEventListener('click', () => setFocusMode(true));
+elements.focusExit.addEventListener('click', () => setFocusMode(false));
 
 document.addEventListener('keydown', (event) => {
   const typing =
@@ -244,6 +354,27 @@ document.addEventListener('keydown', (event) => {
     if (!workspace.selectedAtomId) return;
     event.preventDefault();
     dispatch({ type: 'delete-selected' });
+    return;
+  }
+
+  // Focus mode: `F` to enter, and Escape to leave — checked before the panel so
+  // Escape always resolves the most enclosing thing first.
+  if (!meta && event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    setFocusMode(!shell.focusMode);
+    return;
+  }
+  if (event.key === 'Escape') {
+    if (shell.focusMode) {
+      event.preventDefault();
+      setFocusMode(false);
+      return;
+    }
+    if (!elements.panel.hidden) {
+      event.preventDefault();
+      controller.setPanelOpen(false);
+      elements.panelToggle.focus();
+    }
   }
 });
 
@@ -271,6 +402,14 @@ elements.overlayVsepr.addEventListener('change', () => {
     .set(PREF_OVERLAYS, overlays.state)
     .catch(() => toast('could not save overlay setting', 'warning'));
   controller.overlayChanged('vsepr');
+});
+
+elements.overlayLonePairs.addEventListener('change', () => {
+  overlays.toggle('lonePairs');
+  void window.moleql.prefs
+    .set(PREF_OVERLAYS, overlays.state)
+    .catch(() => toast('could not save overlay setting', 'warning'));
+  controller.overlayChanged('lonePairs');
 });
 
 // ---------- representation select ----------
@@ -447,16 +586,23 @@ elements.gestureEnabled.addEventListener('change', () => {
   if (!elements.gestureEnabled.checked) {
     gestures.stop();
     elements.cameraPreview.hidden = true;
+    elements.gestureHud.hidden = true;
     elements.gestureHud.textContent = '';
     return;
   }
-  elements.cameraPreview.hidden = false;
   void gestures.start().then((result) => {
-    if (result.ok) return;
-    // Camera denied, no device, or a missing model: report it and stay usable.
-    elements.gestureEnabled.checked = false;
-    elements.cameraPreview.hidden = true;
-    toast(result.error, 'warning');
+    if (!result.ok) {
+      // Camera denied, no device, or a missing model: report it and stay usable.
+      elements.gestureEnabled.checked = false;
+      elements.cameraPreview.hidden = true;
+      elements.gestureHud.hidden = true;
+      toast(result.error, 'warning');
+      return;
+    }
+    // Only shown once the camera is actually running: a preview pane holding a
+    // black rectangle while permission is pending reads as a crash.
+    elements.cameraPreview.hidden = false;
+    elements.gestureHud.hidden = false;
   });
 });
 
@@ -497,8 +643,10 @@ async function restorePreferences(): Promise<void> {
     overlays.hydrate(overlayState as Partial<OverlayState>);
     elements.overlayBondAngles.checked = overlays.isOn('bondAngles');
     elements.overlayVsepr.checked = overlays.isOn('vsepr');
+    elements.overlayLonePairs.checked = overlays.isOn('lonePairs');
     controller.overlayChanged('bondAngles');
     controller.overlayChanged('vsepr');
+    controller.overlayChanged('lonePairs');
   }
 
   // Restore representation
@@ -506,10 +654,20 @@ async function restorePreferences(): Promise<void> {
   const mode = toRepresentation(representation);
   elements.representationSelect.value = mode;
   viewer.setRepresentation(mode);
+
+  // Restore which rail sections are open. Focus mode is deliberately not
+  // restored — see Shell.setFocusMode.
+  const shellState = saved[PREF_SHELL];
+  if (shellState && typeof shellState === 'object') {
+    shell.hydrate(shellState as Partial<ShellState>);
+  }
+  renderShell();
 }
 
 async function boot(): Promise<void> {
   elements.cameraPreview.hidden = true;
+  elements.gestureHud.hidden = true;
+  renderShell();
   mountPresets();
   mountMetricsExport();
   palette.render(workspace);

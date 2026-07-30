@@ -72,7 +72,9 @@ export interface ChemPort {
 /** What an overlay hands the viewer once it has been computed. */
 export type OverlayData =
   | { kind: 'bondAngles'; value: BondAngles | null }
-  | { kind: 'vsepr'; value: VseprShapes | null };
+  | { kind: 'vsepr'; value: VseprShapes | null }
+  /** Same payload as `vsepr`: lone-pair counts are part of that verdict. */
+  | { kind: 'lonePairs'; value: VseprShapes | null };
 
 export interface ControllerPorts {
   chem: ChemPort;
@@ -134,6 +136,7 @@ export class MoleculeController {
   private readonly overlayRequestedFor: Record<OverlayKind, string | null> = {
     bondAngles: null,
     vsepr: null,
+    lonePairs: null,
   };
   private predictionsRequestedFor: string | null = null;
   /** Whether a structure has ever been shown, so we know not to clear on invalid. */
@@ -231,6 +234,9 @@ export class MoleculeController {
     this.overlayRequestedFor[kind] = key;
 
     const entry = this.cache.get(key);
+    // Lone pairs come out of the VSEPR verdict, so they share its cache slot.
+    // Switching both on costs one call, and switching one on after the other is
+    // free.
     const cached = kind === 'bondAngles' ? entry?.bondAngles : entry?.vsepr;
     if (cached) {
       this.emitOverlay(kind, cached);
@@ -265,6 +271,12 @@ export class MoleculeController {
         this.remember(key, { vsepr: result.value as VseprShapes });
       }
       this.emitOverlay(kind, result.value);
+      // The other reader of this verdict may be waiting on the same call.
+      const twin: OverlayKind = kind === 'vsepr' ? 'lonePairs' : 'vsepr';
+      if (kind !== 'bondAngles' && this.ports.overlayEnabled?.(twin)) {
+        this.overlayRequestedFor[twin] = key;
+        this.emitOverlay(twin, result.value);
+      }
     });
   }
 
@@ -316,9 +328,9 @@ export class MoleculeController {
   private emitOverlay(kind: OverlayKind, value: BondAngles | VseprShapes | null): void {
     if (kind === 'bondAngles') {
       this.ports.renderOverlay?.({ kind: 'bondAngles', value: value as BondAngles | null });
-    } else {
-      this.ports.renderOverlay?.({ kind: 'vsepr', value: value as VseprShapes | null });
+      return;
     }
+    this.ports.renderOverlay?.({ kind, value: value as VseprShapes | null });
   }
 
   togglePin(key: string): void {
@@ -406,6 +418,7 @@ export class MoleculeController {
     this.predictionsRequestedFor = null;
     this.overlayRequestedFor.bondAngles = null;
     this.overlayRequestedFor.vsepr = null;
+    this.overlayRequestedFor.lonePairs = null;
     this.renderStrip();
     this.renderPanel();
 
@@ -424,6 +437,7 @@ export class MoleculeController {
     // Both are no-ops unless their overlay is switched on.
     this.requestOverlay('bondAngles');
     this.requestOverlay('vsepr');
+    this.requestOverlay('lonePairs');
     if (key) void this.identifyOnce(key, generation);
   }
 
@@ -532,8 +546,10 @@ export class MoleculeController {
     this.predictions = undefined;
     this.overlayRequestedFor.bondAngles = null;
     this.overlayRequestedFor.vsepr = null;
+    this.overlayRequestedFor.lonePairs = null;
     this.emitOverlay('bondAngles', null);
     this.emitOverlay('vsepr', null);
+    this.emitOverlay('lonePairs', null);
     if (this.displayed) {
       this.ports.clearStructure();
       this.displayed = false;
