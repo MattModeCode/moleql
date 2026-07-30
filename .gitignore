@@ -1,4 +1,17 @@
 node_modules/
 .venv/
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Build output
+dist/
+dist-electron/
+coverage/
+
+# Everything under assets/ is fetched or copied, never authored: the 7.5 MB
+# MediaPipe hand model (`npm run fetch:model`) and its WASM runtime
+# (`npm run copy:wasm`). Both run from postinstall.
+assets/
 models/
