@@ -197,6 +197,12 @@ turntable alike, since all three rotate the same group. So a rotation records
 where the structure sat, rotates, and translates back by however far it was
 carried. With no pan the offset is zero and the correction costs nothing.
 
+The correction can only reach rotations that pass through the viewer, and the
+mouse's does not — NGL binds `drag-left` straight to `MouseActions.rotateDrag`.
+`setupMouseRotation` rebinds that one trigger to the same wrapped call, which is
+what stops the mouse and the gesture layer behaving differently after a pan.
+Every other binding is left as the preset defines it.
+
 Overlay labels set `fixedSize`, passed at the **top level** of the `Shape`
 parameters — `getBufferList()` hands the whole parameter object to the buffer,
 and the `labelParams` field the typings advertise for this is a dead default
