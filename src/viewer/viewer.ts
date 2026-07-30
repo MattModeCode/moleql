@@ -164,6 +164,7 @@ export class MoleculeViewer {
     });
 
     this.setupControls();
+    this.setupMouseRotation();
     this.setupPicking();
     this.setupAtomDrag();
     this.startFpsMonitoring();
@@ -587,6 +588,28 @@ export class MoleculeViewer {
         notifyInput();
       }
     });
+  }
+
+  /**
+   * Takes over left-drag so mouse rotation orbits the molecule too.
+   *
+   * `aboutTheMolecule` can only correct rotations that pass through this class,
+   * and the mouse's does not: NGL binds `drag-left` directly to its own
+   * `MouseActions.rotateDrag`, which calls the trackball without ever entering
+   * the viewer. So after a pan the gesture layer turned the molecule in place
+   * while the mouse still swung it around the viewport centre — the same
+   * control, behaving differently depending on which hand drove it.
+   *
+   * Rebinding the trigger keeps NGL's own rotation maths and wraps it in the
+   * pivot correction. Every other binding — right-drag pan, wheel zoom,
+   * modifier drags — is left exactly as the preset defines it.
+   */
+  private setupMouseRotation(): void {
+    const controls = this.stage.mouseControls;
+    controls.remove('drag-left');
+    controls.add('drag-left', ((_stage: unknown, dx: number, dy: number) => {
+      this.aboutTheMolecule(() => this.stage.trackballControls.rotate(dx, dy));
+    }) as unknown as Parameters<typeof controls.add>[1]);
   }
 
   private setupPicking(): void {

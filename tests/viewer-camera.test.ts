@@ -51,12 +51,19 @@ const scene = {
   translationGroup: { position: new Vector3() },
 };
 
+/** NGL's mouse action registry, which the viewer rebinds left-drag on. */
+const mouse = {
+  disabled: false,
+  add: vi.fn(),
+  remove: vi.fn(),
+};
+
 vi.mock('ngl', () => {
   class Stage {
     parameters = { rotateSpeed: 2 };
     viewerControls = controls;
     trackballControls = trackball;
-    mouseControls = { disabled: false };
+    mouseControls = mouse;
     pickingControls = { pick: vi.fn() };
     signals = { clicked: { add: vi.fn() } };
     viewer = {
@@ -236,6 +243,26 @@ describe('MoleculeViewer camera commands', () => {
 
       viewer.spinYaw(0.1);
 
+      expect(controls.translate).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies the same correction to the mouse, by rebinding left-drag', () => {
+      // The correction can only reach rotations that pass through the viewer,
+      // and NGL binds drag-left straight to its own trackball. Left unbound,
+      // the molecule turned in place under a hand gesture and swung around the
+      // viewport centre under the mouse — one control, two behaviours.
+      expect(mouse.remove).toHaveBeenCalledWith('drag-left');
+
+      const [trigger, handler] = mouse.add.mock.calls.at(-1) as [
+        string,
+        (stage: unknown, dx: number, dy: number) => void,
+      ];
+      expect(trigger).toBe('drag-left');
+
+      scene.translationGroup.position.set(3, 0, 0);
+      handler(null, 12, 0);
+
+      expect(trackball.rotate).toHaveBeenCalledWith(12, 0);
       expect(controls.translate).toHaveBeenCalledTimes(1);
     });
   });
