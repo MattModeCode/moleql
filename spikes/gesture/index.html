@@ -88,6 +88,7 @@
   <div class="row"><span>Hands</span><span id="hands">0</span></div>
   <div class="row"><span>Pinch gap (&lt;0.75)</span><span id="d-pinch">—</span></div>
   <div class="row"><span>Detected pose</span><span id="d-pose">—</span></div>
+  <div class="row"><span>Pose quality</span><span id="d-qual">—</span></div>
   <div class="row"><span>Fingers curled</span><span id="d-curl">—</span></div>
 
   <h2>How to test</h2>
@@ -186,6 +187,27 @@ const pinchGap = (lm) =>
 // pinch leaves ring and pinky out. Either finger alone is enough to pinch.
 const isPinching = (lm) => pinchGap(lm) < PINCH_GAP && !isFist(lm);
 
+// How SOLIDLY a pose is held, 0..1. A pose is not binary in practice: opening a
+// fist walks the fingers out gradually, and `isFist` stays true until the very
+// last finger crosses the line. Those in-between frames are where release drift
+// comes from -- the gesture is still nominally held while the hand is already
+// moving. Grading the pose lets motion stop before the pose formally breaks.
+const FIST_SOLID = 1.15;  // fully closed
+const PINCH_SOLID = 0.35; // fingers definitely touching
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+function poseQuality(lm, pose) {
+  if (pose === 'fist') {
+    const worst = Math.max(
+      reach(lm, L.INDEX), reach(lm, L.MIDDLE), reach(lm, L.RING), reach(lm, L.PINKY));
+    return clamp01((CURLED - worst) / (CURLED - FIST_SOLID));
+  }
+  if (pose === 'pinch') {
+    return clamp01((PINCH_GAP - pinchGap(lm)) / (PINCH_GAP - PINCH_SOLID));
+  }
+  return 1;
+}
+
 // ---------- gesture state machine with strict arbitration ----------
 // Poses are mutually exclusive, so arbitration is a consequence of
 // classification rather than a priority table refereeing rival signals.
@@ -193,8 +215,10 @@ const isPinching = (lm) => pinchGap(lm) < PINCH_GAP && !isFist(lm);
 // because idle hands drift, and any threshold low enough to catch intent also
 // catches tremor. A pose is binary: you are making it or you are not. Pinch
 // never misfired in either test run for exactly this reason.
-const POSE_FRAMES = 3;  // consecutive frames holding a pose before it engages
-const MAX_STEP = 0.045; // per-frame anchor travel above this is an artifact
+const POSE_FRAMES = 3;   // consecutive frames holding a pose before it engages
+const MAX_STEP = 0.020;  // per-frame anchor travel above this is an artifact
+const QUALITY_GATE = 0.45;  // motion only applies while the pose is solidly held
+const RELEASE_SLOPE = 0.02; // quality dropping faster than this means letting go
 
 // A real hand cannot cross 4.5% of the frame in one 9ms tick. Anything that
 // large is a tracking glitch or a pose transition, so drop it rather than
@@ -207,8 +231,21 @@ const state = {
   active: null,
   counts: { pinch: 0, zoom: 0, fist: 0 },
   prevPinchC: null, prevZoomDist: null, prevFistC: null,
-  poseStreak: 0, poseCandidate: null, lastT: null,
+  poseStreak: 0, poseCandidate: null, lastT: null, prevQuality: 0,
 };
+
+// Should this frame's hand movement drive the scene?
+//
+// Two ways to say no. The pose is not solidly held (mid-transition), or its
+// quality is actively FALLING, which means the hand is opening even if the
+// pose technically still registers. Either way the anchor still updates, so
+// motion resumes without a jump if the user re-tightens their grip.
+let lastQuality = 0, lastMoving = false; // surfaced in the HUD for tuning
+
+function motionAllowed(quality) {
+  const releasing = quality < state.prevQuality - RELEASE_SLOPE;
+  return quality >= QUALITY_GATE && !releasing;
+}
 
 // Asymmetric debounce: slow to engage, instant to release.
 //
@@ -259,18 +296,27 @@ function classify(hands) {
     state.prevFistC = null;
     if (settled) state.counts[settled]++;
   }
-  if (!settled) return null;
+  if (!settled) { state.prevQuality = 0; return null; }
+
+  // Zoom is only as solid as the looser of the two fists.
+  const quality = settled === 'zoom'
+    ? Math.min(poseQuality(hands[0], 'fist'), poseQuality(hands[1], 'fist'))
+    : poseQuality(actor, settled);
+  const moving = motionAllowed(quality);
+  state.prevQuality = quality;
+  lastQuality = quality;
+  lastMoving = moving;
 
   // --- zoom: two closed fists, distance between them drives the dolly ---
   if (settled === 'zoom') {
     const d = dist(palmCenter(hands[0]), palmCenter(hands[1]));
-    if (state.prevZoomDist != null) {
+    if (state.prevZoomDist != null && moving) {
       const delta = d - state.prevZoomDist;
       if (Math.abs(delta) <= MAX_STEP) {
         camera.position.z = THREE.MathUtils.clamp(camera.position.z - delta * 14, 2, 14);
       }
     }
-    state.prevZoomDist = d;
+    state.prevZoomDist = d; // anchor keeps tracking, so resuming never jumps
     return 'zoom';
   }
 
@@ -278,7 +324,7 @@ function classify(hands) {
 
   // --- pinch-drag: translate ---
   if (settled === 'pinch') {
-    if (state.prevPinchC) {
+    if (state.prevPinchC && moving) {
       const { dx, dy } = step(c, state.prevPinchC);
       cube.position.x += dx * -9; // preview is mirrored
       cube.position.y += dy * -9;
@@ -294,7 +340,7 @@ function classify(hands) {
   // "grab and turn" maps onto rotation the way pinch maps onto moving.
   // Rotation follows hand travel, like a mouse orbit drag.
   if (settled === 'fist') {
-    if (state.prevFistC) {
+    if (state.prevFistC && moving) {
       const { dx, dy } = step(c, state.prevFistC);
       cube.rotation.y += dx * -7;
       cube.rotation.x += dy * -7;
@@ -478,6 +524,8 @@ function loop() {
     $('d-pinch').textContent = pinchGap(lm).toFixed(2);
     $('d-pose').textContent = hands.map((h) =>
       isFist(h) ? 'fist' : isPinching(h) ? 'pinch' : 'open').join(' + ');
+    $('d-qual').textContent = lastQuality.toFixed(2) + (lastMoving ? ' moving' : ' frozen');
+    $('d-qual').className = lastMoving ? 'active' : '';
     $('d-curl').textContent = [L.INDEX, L.MIDDLE, L.RING, L.PINKY]
       .map((t) => reach(lm, t).toFixed(2)).join(' ');
   }
