@@ -1,10 +1,47 @@
 import * as NGL from 'ngl';
-import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import { Box3, PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import { ClickArbiter } from './click-arbiter';
+import { needsRefit } from './framing';
 import {
   DEFAULT_REPRESENTATION,
   nglRepresentationName,
   type Representation,
 } from './representation';
+
+/**
+ * Overlay glyph height, in Ångström — the same units the molecule is drawn in.
+ * A C–C bond is about 1.5 Å, so anything near that buries the structure the
+ * label is meant to annotate.
+ */
+const LABEL_SIZE = 0.9;
+
+/**
+ * How far the pointer must travel between press and release before it counts as
+ * a drag rather than a click. Below this, NGL will report a click and the
+ * builder should treat it as one.
+ */
+const DRAG_THRESHOLD_PX = 5;
+
+/**
+ * Slack added to the structure's bounding box before framing it, in Ångström.
+ *
+ * NGL measures a structure by its atom *centres*, so the box stops at the
+ * middle of the outermost atom and the representation then draws a sphere
+ * beyond it. On a protein that error is a rounding difference; on a three-atom
+ * molecule it is most of the picture, which is why water filled the viewport
+ * and spilled off all four edges.
+ *
+ * How far past the centre the drawing actually reaches depends on the
+ * representation, so the padding does too — a single value either crops
+ * space-filling or leaves ball-and-stick marooned in the middle of an empty
+ * viewport. These are the largest radius each mode draws for the elements in
+ * the palette, rounded up.
+ */
+const FRAME_PADDING_ANGSTROM: Record<Representation, number> = {
+  'ball-and-stick': 0.8,
+  'space-filling': 2,
+  wireframe: 0.3,
+};
 
 /**
  * One overlay label: a piece of text placed at the centroid of the atoms it
@@ -31,8 +68,24 @@ export class MoleculeViewer {
   private fpsValue = 0;
   private userInputListeners: Array<() => void> = [];
   private atomClickListeners: Array<(index: number | null) => void> = [];
-  private firstLoad = true;
+  private atomDoubleClickListeners: Array<(index: number) => void> = [];
+  private atomDragListeners: Array<(from: number, to: number) => void> = [];
+  /**
+   * Bounding radius the camera was last zoomed to fit, so a load can tell a
+   * structure that outgrew its framing from one that merely changed.
+   */
+  private framedRadius: number | null = null;
   private representation: Representation = DEFAULT_REPRESENTATION;
+  /** Holds single atom clicks long enough to tell them from double clicks. */
+  private readonly clicks: ClickArbiter;
+  /** Atom the pointer went down on, if it went down on one. */
+  private dragFromIndex: number | null = null;
+  private dragOrigin: { x: number; y: number } | null = null;
+  /**
+   * A drag short enough that NGL still calls it a click would otherwise bond
+   * two atoms *and* run the place tool. The bond wins; the click is dropped.
+   */
+  private suppressNextClick = false;
   /** The overlay text layer, kept separate so it can be cleared independently. */
   private labelComponent: NGL.Component | null = null;
   private labels: readonly ViewerLabel[] = [];
@@ -55,17 +108,34 @@ export class MoleculeViewer {
       rotateSpeed: 2.0,
       zoomSpeed: 1.2,
       panSpeed: 1.0,
+      // NGL's depth defaults are tuned for proteins, where culling the far half
+      // of a 60 Å assembly is the only way to see into it. On a ten-atom
+      // molecule the same defaults are pure damage: `clipDist: 10` puts the
+      // near plane 10 Å in front of a camera that may be sitting 15 Å out, and
+      // `fogNear: 50` fades the back of the molecule into the background as it
+      // turns. Both read as the structure being sliced open mid-rotation.
+      clipNear: 0,
+      clipFar: 100,
+      clipDist: 0,
+      fogNear: 100,
+      fogFar: 100,
+    });
+
+    this.clicks = new ClickArbiter({
+      onSingle: (index) => this.atomClickListeners.forEach((cb) => cb(index)),
+      onDouble: (index) => this.atomDoubleClickListeners.forEach((cb) => cb(index)),
     });
 
     this.setupControls();
     this.setupPicking();
+    this.setupAtomDrag();
     this.startFpsMonitoring();
   }
 
   /**
    * Loads a MOL block and replaces the displayed structure.
    * Disposes the previous component to avoid leaks.
-   * Calls autoView only on first load so a rebuild doesn't yank the camera.
+   * Re-centres the camera on the new structure; see `frame`.
    */
   async loadMolBlock(molblock: string): Promise<void> {
     if (this.component) {
@@ -88,11 +158,7 @@ export class MoleculeViewer {
         quality: 'high',
       });
 
-      // Only auto-view on the first load
-      if (this.firstLoad) {
-        this.stage.autoView();
-        this.firstLoad = false;
-      }
+      this.frame();
 
       // A new structure invalidates the old labels: their atom indices refer to
       // a molecule that is no longer on screen.
@@ -112,7 +178,7 @@ export class MoleculeViewer {
       this.component = null;
     }
     this.clearLabels();
-    this.firstLoad = true;
+    this.framedRadius = null;
   }
 
   /**
@@ -125,6 +191,9 @@ export class MoleculeViewer {
     if (!this.component) return;
     this.component.removeAllRepresentations();
     this.component.addRepresentation(nglRepresentationName(mode), { quality: 'high' });
+    // Space-filling draws atoms several times larger than ball-and-stick, so
+    // the framing that fitted one crops the other.
+    this.autoView();
   }
 
   get currentRepresentation(): Representation {
@@ -162,7 +231,7 @@ export class MoleculeViewer {
       // An index that does not resolve means the label describes a structure
       // that is no longer displayed. Skip it rather than drawing it at origin.
       if (!position) continue;
-      shape.addText(position, [1, 0.85, 0.3], 2.2, label.text);
+      shape.addText(position, [1, 0.85, 0.3], LABEL_SIZE, label.text);
       placed += 1;
     }
     if (placed === 0) return;
@@ -198,8 +267,67 @@ export class MoleculeViewer {
    * Auto-zooms and centers to fit all visible components.
    */
   autoView(): void {
-    this.stage.autoView();
+    if (!this.component) {
+      this.stage.autoView();
+      return;
+    }
+    // Discarding the remembered framing is what makes this a *re*-fit: it is
+    // the one path that always re-zooms, however little the structure changed.
+    this.framedRadius = null;
+    this.frame();
   }
+
+  /**
+   * Re-reads the container's size. NGL listens for window resizes, which a
+   * layout change like entering focus mode does not produce — so without this
+   * the canvas keeps the old viewport's aspect ratio and the molecule stretches.
+   */
+  resize(): void {
+    this.stage.handleResize();
+  }
+
+  /**
+   * Puts the camera's pivot back on the molecule.
+   *
+   * NGL rotates the scene about the point the camera was last centred on, not
+   * about whatever happens to be on screen. Centre once at startup and every
+   * structure loaded afterwards turns about the *first* molecule's centroid —
+   * so a molecule you built yourself orbits an invisible point somewhere off to
+   * one side, and swings far enough out to cross the clipping planes. Presets
+   * escaped this only because the entry point re-framed them by hand.
+   *
+   * Centring is therefore unconditional. Zooming is not: a full auto-view on
+   * every edit yanks the camera once per atom placed, so the zoom is only
+   * refreshed when the structure has outgrown its framing.
+   */
+  private frame(): void {
+    if (!this.component) return;
+
+    const box = this.boundingBox();
+    if (!box || box.isEmpty()) return;
+
+    const padded = box.clone().expandByScalar(FRAME_PADDING_ANGSTROM[this.representation]);
+    this.stage.viewerControls.center(padded.getCenter(new Vector3()));
+
+    const radius = padded.getSize(new Vector3()).length() / 2;
+    if (needsRefit(this.framedRadius, radius)) {
+      this.stage.viewerControls.distance(this.stage.getZoomForBox(padded));
+    }
+    if (radius > 0) this.framedRadius = radius;
+  }
+
+  private boundingBox(): Box3 | null {
+    const component = this.component as unknown as { getBox?: () => Box3 } | null;
+    if (typeof component?.getBox !== 'function') return null;
+    try {
+      return component.getBox();
+    } catch {
+      // A component mid-teardown has no geometry to measure. Leaving the camera
+      // where it is beats moving it somewhere arbitrary.
+      return null;
+    }
+  }
+
 
   /**
    * Orbits the camera as if the user dragged the mouse.
@@ -263,6 +391,25 @@ export class MoleculeViewer {
   }
 
   /**
+   * Registers a callback for a double click on an atom.
+   *
+   * The single click that begins the pair is withheld, not replayed: see
+   * `ClickArbiter`. A listener here therefore never has to undo the effect of
+   * the click it was built from.
+   */
+  onAtomDoubleClick(cb: (atomIndex: number) => void): void {
+    this.atomDoubleClickListeners.push(cb);
+  }
+
+  /**
+   * Registers a callback for a drag that starts on one atom and ends on
+   * another. Both indices are 0-based within the loaded structure.
+   */
+  onAtomDrag(cb: (fromIndex: number, toIndex: number) => void): void {
+    this.atomDragListeners.push(cb);
+  }
+
+  /**
    * Registers a callback for any user input (mouse, keyboard, wheel).
    * Used by auto-rotate to detect activity.
    */
@@ -295,6 +442,11 @@ export class MoleculeViewer {
     this.boundListeners.length = 0;
     this.userInputListeners.length = 0;
     this.atomClickListeners.length = 0;
+    this.atomDoubleClickListeners.length = 0;
+    this.atomDragListeners.length = 0;
+    // A click held for the double-click window would otherwise fire into a
+    // disposed stage.
+    this.clicks.dispose();
     this.stage.dispose();
   }
 
@@ -322,16 +474,79 @@ export class MoleculeViewer {
   }
 
   private setupPicking(): void {
-    this.stage.signals.clicked.add((pickingProxy: any) => {
-      let atomIndex: number | null = null;
-
-      if (pickingProxy?.atom) {
-        // pickingProxy.atom is an AtomProxy whose index is 0-based within the structure
-        atomIndex = pickingProxy.atom.index;
+    this.stage.signals.clicked.add((pickingProxy: unknown) => {
+      // A click that only arrived because a short drag fell under NGL's own
+      // movement threshold has already been answered as a bond.
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
+        return;
       }
-
-      this.atomClickListeners.forEach((cb) => cb(atomIndex));
+      this.clicks.click(this.pickedAtomIndex(pickingProxy));
     });
+  }
+
+  /**
+   * Drag from one atom to another to bond them.
+   *
+   * NGL's trackball owns left-drag, so a drag that starts on an atom would
+   * otherwise spin the camera instead. Disabling `mouseControls` for the
+   * duration suppresses the trackball without touching the picking path:
+   * NGL dispatches `signals.clicked` directly from its picking behaviour rather
+   * than through the mouse actions, so plain clicking still works throughout.
+   */
+  private setupAtomDrag(): void {
+    const canvas = this.stage.viewer.renderer.domElement;
+
+    this.listen(canvas, 'mousedown', (event) => {
+      const mouse = event as MouseEvent;
+      // Left button only: right-drag is NGL's pan and middle is its zoom.
+      if (mouse.button !== 0) return;
+
+      const index = this.pickAt(canvas, mouse);
+      if (index === null) return;
+
+      this.dragFromIndex = index;
+      this.dragOrigin = { x: mouse.clientX, y: mouse.clientY };
+      this.stage.mouseControls.disabled = true;
+    });
+
+    // On the document, not the canvas: a drag released off the edge of the
+    // viewport must still re-enable the camera controls.
+    this.listen(document, 'mouseup', (event) => {
+      const from = this.dragFromIndex;
+      const origin = this.dragOrigin;
+      this.dragFromIndex = null;
+      this.dragOrigin = null;
+      if (from === null || !origin) return;
+
+      this.stage.mouseControls.disabled = false;
+
+      const mouse = event as MouseEvent;
+      const travelled = Math.hypot(mouse.clientX - origin.x, mouse.clientY - origin.y);
+      if (travelled < DRAG_THRESHOLD_PX) return; // A press, not a drag. Let the click stand.
+
+      const to = this.pickAt(canvas, mouse);
+      if (to === null || to === from) return;
+
+      this.suppressNextClick = true;
+      this.notifyUserInput();
+      this.atomDragListeners.forEach((cb) => cb(from, to));
+    });
+  }
+
+  /** Picks whatever atom is under a mouse event, in NGL's canvas coordinates. */
+  private pickAt(canvas: HTMLCanvasElement, event: MouseEvent): number | null {
+    const box = canvas.getBoundingClientRect();
+    // NGL's picking origin is the bottom-left of the canvas, so y is flipped.
+    const x = event.clientX - box.left;
+    const y = box.height - (event.clientY - box.top);
+    return this.pickedAtomIndex(this.stage.pickingControls.pick(x, y));
+  }
+
+  /** `pickingProxy.atom.index` is 0-based within the loaded structure. */
+  private pickedAtomIndex(pickingProxy: unknown): number | null {
+    const atom = (pickingProxy as { atom?: { index?: number } } | undefined)?.atom;
+    return typeof atom?.index === 'number' ? atom.index : null;
   }
 
   private notifyUserInput(): void {
