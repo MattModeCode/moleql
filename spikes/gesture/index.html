@@ -216,22 +216,22 @@ function poseQuality(lm, pose) {
 // catches tremor. A pose is binary: you are making it or you are not. Pinch
 // never misfired in either test run for exactly this reason.
 const POSE_FRAMES = 3;   // consecutive frames holding a pose before it engages
-const MAX_STEP = 0.020;  // per-frame anchor travel above this is an artifact
-const QUALITY_GATE = 0.45;  // motion only applies while the pose is solidly held
-const RELEASE_SLOPE = 0.02; // quality dropping faster than this means letting go
+const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an artifact
 
-// A real hand cannot cross 4.5% of the frame in one 9ms tick. Anything that
-// large is a tracking glitch or a pose transition, so drop it rather than
-// letting it jolt the scene. Last line of defence behind the palm anchor.
-const step = (now, prev) => {
+// Reject impossible jumps -- tracking glitches, not hands. The budget scales
+// with elapsed time: a fixed per-frame cap silently rejects real motion
+// whenever a frame is dropped and the next one covers twice the distance,
+// which reads as stutter.
+const step = (now, prev, dt) => {
   const dx = now.x - prev.x, dy = now.y - prev.y;
-  return Math.hypot(dx, dy) > MAX_STEP ? { dx: 0, dy: 0 } : { dx, dy };
+  const budget = MAX_STEP_PER_SEC * Math.min(dt, 0.1);
+  return Math.hypot(dx, dy) > budget ? { dx: 0, dy: 0 } : { dx, dy };
 };
 const state = {
   active: null,
   counts: { pinch: 0, zoom: 0, fist: 0 },
   prevPinchC: null, prevZoomDist: null, prevFistC: null,
-  poseStreak: 0, poseCandidate: null, lastT: null, prevQuality: 0,
+  poseStreak: 0, poseCandidate: null, lastT: null, qFast: null, qSlow: null,
 };
 
 // Should this frame's hand movement drive the scene?
@@ -242,9 +242,31 @@ const state = {
 // motion resumes without a jump if the user re-tightens their grip.
 let lastQuality = 0, lastMoving = false; // surfaced in the HUD for tuning
 
+// Deciding whether the hand is RELEASING or merely jittering.
+//
+// v5 compared quality to the previous frame, which stutters badly: landmark
+// noise makes the raw number wobble every frame, so at 100+fps an ordinary
+// drag trips the "releasing" test over and over and the motion keeps cutting
+// out. Single-frame deltas cannot separate noise from intent at this rate.
+//
+// Two smoothed averages instead. The fast one tracks the hand; the slow one
+// lags it. When the fast average falls meaningfully below the slow one, the
+// pose is genuinely coming apart -- a trend, not a blip. Noise moves both
+// averages together and the gap stays near zero.
+const Q_FAST = 0.35, Q_SLOW = 0.08;
+const RELEASE_DROP = 0.07;  // fast-below-slow gap that counts as letting go
+const ENGAGE_AT = 0.35;     // quality needed to START moving
+const KEEP_AT = 0.18;       // ...and the lower bar to KEEP moving (hysteresis)
+
 function motionAllowed(quality) {
-  const releasing = quality < state.prevQuality - RELEASE_SLOPE;
-  return quality >= QUALITY_GATE && !releasing;
+  state.qFast = state.qFast == null ? quality : state.qFast + Q_FAST * (quality - state.qFast);
+  state.qSlow = state.qSlow == null ? quality : state.qSlow + Q_SLOW * (quality - state.qSlow);
+
+  const releasing = state.qSlow - state.qFast > RELEASE_DROP;
+  // Hysteresis: harder to start than to continue, so a mid-drag dip in
+  // tracking confidence does not interrupt a gesture already underway.
+  const bar = lastMoving ? KEEP_AT : ENGAGE_AT;
+  return state.qFast >= bar && !releasing;
 }
 
 // Asymmetric debounce: slow to engage, instant to release.
@@ -264,7 +286,7 @@ function debounced(pose) {
   return state.poseStreak >= POSE_FRAMES ? pose : null;
 }
 
-function classify(hands) {
+function classify(hands, dt) {
   // Resolve the pose first, debounce it, then act. Poses are mutually
   // exclusive, so arbitration falls out of the classification rather than
   // needing priority rules to referee overlapping motion signals.
@@ -296,14 +318,13 @@ function classify(hands) {
     state.prevFistC = null;
     if (settled) state.counts[settled]++;
   }
-  if (!settled) { state.prevQuality = 0; return null; }
+  if (!settled) { state.qFast = state.qSlow = null; lastMoving = false; return null; }
 
   // Zoom is only as solid as the looser of the two fists.
   const quality = settled === 'zoom'
     ? Math.min(poseQuality(hands[0], 'fist'), poseQuality(hands[1], 'fist'))
     : poseQuality(actor, settled);
   const moving = motionAllowed(quality);
-  state.prevQuality = quality;
   lastQuality = quality;
   lastMoving = moving;
 
@@ -312,7 +333,7 @@ function classify(hands) {
     const d = dist(palmCenter(hands[0]), palmCenter(hands[1]));
     if (state.prevZoomDist != null && moving) {
       const delta = d - state.prevZoomDist;
-      if (Math.abs(delta) <= MAX_STEP) {
+      if (Math.abs(delta) <= MAX_STEP_PER_SEC * Math.min(dt, 0.1)) {
         camera.position.z = THREE.MathUtils.clamp(camera.position.z - delta * 14, 2, 14);
       }
     }
@@ -325,7 +346,7 @@ function classify(hands) {
   // --- pinch-drag: translate ---
   if (settled === 'pinch') {
     if (state.prevPinchC && moving) {
-      const { dx, dy } = step(c, state.prevPinchC);
+      const { dx, dy } = step(c, state.prevPinchC, dt);
       cube.position.x += dx * -9; // preview is mirrored
       cube.position.y += dy * -9;
     }
@@ -341,7 +362,7 @@ function classify(hands) {
   // Rotation follows hand travel, like a mouse orbit drag.
   if (settled === 'fist') {
     if (state.prevFistC && moving) {
-      const { dx, dy } = step(c, state.prevFistC);
+      const { dx, dy } = step(c, state.prevFistC, dt);
       cube.rotation.y += dx * -7;
       cube.rotation.x += dy * -7;
     }
@@ -443,7 +464,7 @@ function loop() {
   const dt = state.lastT ? (t0 - state.lastT) / 1000 : 0.033;
   state.lastT = t0;
   const hands = res.landmarks ?? [];
-  const g = classify(hands);
+  const g = classify(hands, dt);
 
   // Any gesture counts as activity and resets the wait.
   if (g) autoRotate.idleSince = t0;
@@ -524,7 +545,9 @@ function loop() {
     $('d-pinch').textContent = pinchGap(lm).toFixed(2);
     $('d-pose').textContent = hands.map((h) =>
       isFist(h) ? 'fist' : isPinching(h) ? 'pinch' : 'open').join(' + ');
-    $('d-qual').textContent = lastQuality.toFixed(2) + (lastMoving ? ' moving' : ' frozen');
+    $('d-qual').textContent =
+      `${(state.qFast ?? 0).toFixed(2)} gap ${((state.qSlow ?? 0) - (state.qFast ?? 0)).toFixed(2)}`
+      + (lastMoving ? ' moving' : ' frozen');
     $('d-qual').className = lastMoving ? 'active' : '';
     $('d-curl').textContent = [L.INDEX, L.MIDDLE, L.RING, L.PINKY]
       .map((t) => reach(lm, t).toFixed(2)).join(' ');
