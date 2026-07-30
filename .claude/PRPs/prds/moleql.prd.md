@@ -163,8 +163,10 @@ An opt-in turntable: after a period with no input, the molecule begins rotating 
 | Parameter | Default | Range |
 |---|---|---|
 | Enabled | **Off** | on / off |
-| Idle delay before rotation starts | 5 s | 1–15 s |
+| Idle delay before rotation starts | 5 s | **fixed, not exposed** |
 | Rotation speed | 12 °/s | 1–60 °/s |
+
+The delay is deliberately **not** a setting. It has one job — be long enough not to interrupt someone mid-thought, short enough that the molecule feels alive — and 5 s does that. Exposing it would ask the user to solve a problem they do not have, for a value they would set once and forget. Speed is genuinely a matter of taste and stays adjustable.
 
 **Yaw only — horizontal, left-to-right.** Rotating about the vertical axis reads as *presenting* the object, the way a museum turntable does. Tumbling on two axes reads as drift and makes the structure harder to follow, which defeats the purpose. One axis also keeps the molecule's orientation legible: the user can look away and come back without having lost their bearings.
 
@@ -264,7 +266,7 @@ The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (l
 | Should | Duplicate / copy a built molecule; multiple molecules in one scene | Explicit stakeholder request ("duplicate and add them in") |
 | Should | Save / load a built molecule locally | Losing work is unacceptable once building takes more than a minute |
 | Should | Common-compound presets (water, methane, benzene, caffeine…) | Onramp; also the automated test fixture set |
-| Should | Idle auto-rotate — turntable after a configurable delay, at a configurable speed | Off by default, yaw axis, cancelled instantly by any input, suppressed under `prefers-reduced-motion`. See Idle Auto-Rotate |
+| Should | Idle auto-rotate — turntable after a fixed 5 s idle, at a user-adjustable speed | Off by default, yaw axis, cancelled instantly by any input, suppressed under `prefers-reduced-motion`. Delay is fixed by design; only speed is exposed. See Idle Auto-Rotate |
 | Should | Bond angle overlay toggle | Trivial to compute from an existing conformer; high teaching value; no honesty risk |
 | Should | Formula input → known compounds from PubChem, ranked and capped | The shippable form of "type a formula, get a structure." Retrieval, not enumeration |
 | Should | VSEPR shape name per centre atom, main-group only, with explicit "not applicable" for aromatics and transition metals | ~100 lines, directly serves the geometry-intuition goal, but only honest when scoped |
