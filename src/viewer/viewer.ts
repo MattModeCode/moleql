@@ -86,6 +86,12 @@ const FRAME_PADDING_ANGSTROM: Record<Representation, number> = {
 export interface ViewerLabel {
   readonly atoms: readonly number[];
   readonly text: string;
+  /**
+   * Ångström to lift the label above the point it describes. Two overlays can
+   * name the same atom — a VSEPR shape and its lone pairs both belong to the
+   * centre — and without separation they draw on top of each other.
+   */
+  readonly lift?: number;
 }
 
 /**
@@ -279,6 +285,7 @@ export class MoleculeViewer {
       // An index that does not resolve means the label describes a structure
       // that is no longer displayed. Skip it rather than drawing it at origin.
       if (!position) continue;
+      if (label.lift) position[1] += label.lift;
       shape.addText(position, [1, 0.85, 0.3], LABEL_SIZE, label.text);
       placed += 1;
     }

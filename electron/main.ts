@@ -137,7 +137,7 @@ function attachSmokeCheck(window: BrowserWindow): void {
       // they annotate — is invisible to every other smoke run.
       if (process.env.MOLEQL_SMOKE === 'overlays') {
         await window.webContents.executeJavaScript(
-          `for (const id of ['overlay-bond-angles', 'overlay-vsepr']) {
+          `for (const id of ['overlay-bond-angles', 'overlay-vsepr', 'overlay-lone-pairs']) {
              const box = document.getElementById(id);
              if (box && !box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); }
            }

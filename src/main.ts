@@ -72,6 +72,7 @@ const elements = {
   gestureEnabled: required<HTMLInputElement>('gesture-enabled'),
   overlayBondAngles: required<HTMLInputElement>('overlay-bond-angles'),
   overlayVsepr: required<HTMLInputElement>('overlay-vsepr'),
+  overlayLonePairs: required<HTMLInputElement>('overlay-lone-pairs'),
   representationSelect: required<HTMLSelectElement>('representation-select'),
   libraryContainer: required<HTMLElement>('library'),
   formulaSearchContainer: required<HTMLElement>('formula-search'),
@@ -122,10 +123,40 @@ const overlays = new Overlays({
 const overlayLabels: Record<OverlayKind, readonly ViewerLabel[]> = {
   bondAngles: [],
   vsepr: [],
+  lonePairs: [],
 };
 
+/**
+ * A lone pair drawn as the two dots a learner already meets in a Lewis
+ * structure, rather than as a number: "2" needs decoding, a pair of dots is the
+ * thing itself.
+ *
+ * A colon, not a bullet. NGL renders text from a signed-distance font atlas
+ * that covers ASCII, and anything outside it — U+2022 included — comes out as
+ * tofu. A colon is two dots, which is exactly the notation anyway.
+ */
+function lonePairDots(pairs: number): string {
+  return Array.from({ length: pairs }, () => ':').join(' ');
+}
+
 function renderOverlay(data: OverlayData): void {
-  if (data.kind === 'bondAngles') {
+  if (data.kind === 'lonePairs') {
+    overlayLabels.lonePairs =
+      data.value === null
+        ? []
+        : data.value.centres
+            // A centre VSEPR declines has no lone-pair count to report either,
+            // and an atom with none has nothing to draw.
+            .filter((centre) => centre.applicable && (centre.lonePairs ?? 0) > 0)
+            .map((centre) => ({
+              atoms: [centre.atomIndex],
+              text: lonePairDots(centre.lonePairs ?? 0),
+              // Just clear of the atom's own sphere, and of the VSEPR shape
+              // name that sits at its centre. Much more than this and the pairs
+              // read as floating free rather than belonging to the atom.
+              lift: 0.45,
+            }));
+  } else if (data.kind === 'bondAngles') {
     overlayLabels.bondAngles =
       data.value === null
         ? []
@@ -150,7 +181,11 @@ function renderOverlay(data: OverlayData): void {
               text: centre.shape ?? '',
             }));
   }
-  viewer.showLabels([...overlayLabels.bondAngles, ...overlayLabels.vsepr]);
+  viewer.showLabels([
+    ...overlayLabels.bondAngles,
+    ...overlayLabels.vsepr,
+    ...overlayLabels.lonePairs,
+  ]);
 }
 
 const controller = new MoleculeController({
@@ -381,6 +416,14 @@ elements.overlayVsepr.addEventListener('change', () => {
     .set(PREF_OVERLAYS, overlays.state)
     .catch(() => toast('could not save overlay setting', 'warning'));
   controller.overlayChanged('vsepr');
+});
+
+elements.overlayLonePairs.addEventListener('change', () => {
+  overlays.toggle('lonePairs');
+  void window.moleql.prefs
+    .set(PREF_OVERLAYS, overlays.state)
+    .catch(() => toast('could not save overlay setting', 'warning'));
+  controller.overlayChanged('lonePairs');
 });
 
 // ---------- representation select ----------
@@ -614,8 +657,10 @@ async function restorePreferences(): Promise<void> {
     overlays.hydrate(overlayState as Partial<OverlayState>);
     elements.overlayBondAngles.checked = overlays.isOn('bondAngles');
     elements.overlayVsepr.checked = overlays.isOn('vsepr');
+    elements.overlayLonePairs.checked = overlays.isOn('lonePairs');
     controller.overlayChanged('bondAngles');
     controller.overlayChanged('vsepr');
+    controller.overlayChanged('lonePairs');
   }
 
   // Restore representation

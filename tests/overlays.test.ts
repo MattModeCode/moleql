@@ -59,8 +59,8 @@ describe('Overlays', () => {
       overlays.set('vsepr', true);
 
       expect(store.write).toHaveBeenCalledTimes(2);
-      expect(store.write).toHaveBeenNthCalledWith(1, { bondAngles: true, vsepr: false });
-      expect(store.write).toHaveBeenNthCalledWith(2, { bondAngles: true, vsepr: true });
+      expect(store.write).toHaveBeenNthCalledWith(1, { bondAngles: true, vsepr: false, lonePairs: false });
+      expect(store.write).toHaveBeenNthCalledWith(2, { bondAngles: true, vsepr: true, lonePairs: false });
     });
   });
 
@@ -128,7 +128,7 @@ describe('Overlays', () => {
   describe('initialization from store', () => {
     it('reads persisted state on construction', () => {
       const store: OverlayStore = {
-        read: () => ({ bondAngles: true, vsepr: false }),
+        read: () => ({ bondAngles: true, vsepr: false, lonePairs: false }),
         write: vi.fn(),
       };
 

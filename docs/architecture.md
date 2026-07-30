@@ -312,7 +312,7 @@ where it is not the band widens until it visibly stops being useful.
 ### `src/overlays/overlay-state.ts`
 
 ```ts
-interface OverlayState { readonly bondAngles: boolean; readonly vsepr: boolean }
+interface OverlayState { readonly bondAngles: boolean; readonly vsepr: boolean; readonly lonePairs: boolean }
 type OverlayKind = keyof OverlayState
 class Overlays {
   constructor(store?: OverlayStore)
@@ -324,8 +324,18 @@ class Overlays {
 }
 ```
 Off by default, deliberately. Persisted state survives a relaunch. An overlay that is off
-is not computed, so the default view is also the cheapest view. Only bond angles and VSEPR
-classification are currently toggleable; either can be pinned to the viewing screen.
+is not computed, so the default view is also the cheapest view.
+
+`lonePairs` reads the *same* `vsepr` verdict the shape overlay does — a shape name is
+derived from steric number minus bonded atoms, so the lone-pair count is already in that
+payload. It therefore shares the cache slot and never issues a second sidecar call:
+switching both on costs one call, and switching the second on after the first is free.
+When one of the pair resolves, it hands the result to the other if that one is also on.
+
+Labels carry an optional `lift` in Ångström, because a shape name and its lone pairs both
+belong to the same centre atom and would otherwise draw on top of each other. Lone pairs
+are written as colons rather than bullets: NGL renders from an ASCII signed-distance font
+atlas, and U+2022 comes out as tofu — a colon is two dots, which is the notation anyway.
 
 ### `src/metrics/collector.ts`
 

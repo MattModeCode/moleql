@@ -42,7 +42,7 @@ export const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an 
  * same hand travel carries less noise and needs less damping to feel steady.
  */
 export const PAN_GAIN = -7.5;
-export const ORBIT_GAIN = -7;
+export const ORBIT_GAIN = -8.5;
 export const DOLLY_GAIN = 14;
 
 /**

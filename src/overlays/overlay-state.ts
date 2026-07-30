@@ -12,6 +12,13 @@
 export interface OverlayState {
   readonly bondAngles: boolean;
   readonly vsepr: boolean;
+  /**
+   * Non-bonding electron pairs. Read off the same VSEPR verdict the shape
+   * overlay uses — steric number minus bonded atoms is where a shape name comes
+   * from in the first place — so switching this on asks the sidecar for nothing
+   * it would not already have been asked for.
+   */
+  readonly lonePairs: boolean;
 }
 
 export type OverlayKind = keyof OverlayState;
@@ -20,6 +27,7 @@ export type OverlayKind = keyof OverlayState;
 export const DEFAULT_OVERLAYS: OverlayState = {
   bondAngles: false,
   vsepr: false,
+  lonePairs: false,
 };
 
 export interface OverlayStore {
@@ -71,5 +79,6 @@ function normalize(persisted: Partial<OverlayState> | null): OverlayState {
   return {
     bondAngles: persisted.bondAngles === true,
     vsepr: persisted.vsepr === true,
+    lonePairs: persisted.lonePairs === true,
   };
 }
