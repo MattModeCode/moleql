@@ -27,7 +27,7 @@ import { GesturePipeline, type GestureCommand } from './gesture/pipeline';
 import { IsomerSwitcher } from './isomers/switcher';
 import { LibraryView } from './library/library-view';
 import { MetricsCollector } from './metrics/collector';
-import { Overlays, type OverlayKind, type OverlayState } from './overlays/overlay-state';
+import { Overlays, type OverlayState } from './overlays/overlay-state';
 import { PropertyPanel } from './panel/property-panel';
 import { MoleculeStrip } from './panel/strip';
 import { PRESETS } from './presets';
@@ -119,44 +119,34 @@ const overlays = new Overlays({
   write: (state) => void window.moleql.prefs.set(PREF_OVERLAYS, state),
 });
 
-/** The two overlays' labels are kept apart so either can be cleared alone. */
-const overlayLabels: Record<OverlayKind, readonly ViewerLabel[]> = {
+/**
+ * The text overlays' labels, kept apart so either can be cleared alone.
+ *
+ * Lone pairs are absent because they are no longer text. They are drawn
+ * geometry now, and the viewer owns them on their own layer.
+ */
+const overlayLabels: Record<'bondAngles' | 'vsepr', readonly ViewerLabel[]> = {
   bondAngles: [],
   vsepr: [],
-  lonePairs: [],
 };
-
-/**
- * A lone pair drawn as the two dots a learner already meets in a Lewis
- * structure, rather than as a number: "2" needs decoding, a pair of dots is the
- * thing itself.
- *
- * A colon, not a bullet. NGL renders text from a signed-distance font atlas
- * that covers ASCII, and anything outside it — U+2022 included — comes out as
- * tofu. A colon is two dots, which is exactly the notation anyway.
- */
-function lonePairDots(pairs: number): string {
-  return Array.from({ length: pairs }, () => ':').join(' ');
-}
 
 function renderOverlay(data: OverlayData): void {
   if (data.kind === 'lonePairs') {
-    overlayLabels.lonePairs =
+    // A count, not a position. Where a pair sits depends on where its atom's
+    // bonds currently point, and the viewer is the only module holding the
+    // coordinates — so it works that out and this passes on what VSEPR said.
+    viewer.showLonePairs(
       data.value === null
         ? []
         : data.value.centres
             // A centre VSEPR declines has no lone-pair count to report either,
             // and an atom with none has nothing to draw.
             .filter((centre) => centre.applicable && (centre.lonePairs ?? 0) > 0)
-            .map((centre) => ({
-              atoms: [centre.atomIndex],
-              text: lonePairDots(centre.lonePairs ?? 0),
-              // Just clear of the atom's own sphere, and of the VSEPR shape
-              // name that sits at its centre. Much more than this and the pairs
-              // read as floating free rather than belonging to the atom.
-              lift: 0.45,
-            }));
-  } else if (data.kind === 'bondAngles') {
+            .map((centre) => ({ atom: centre.atomIndex, count: centre.lonePairs ?? 0 })),
+    );
+    return;
+  }
+  if (data.kind === 'bondAngles') {
     overlayLabels.bondAngles =
       data.value === null
         ? []
@@ -181,11 +171,7 @@ function renderOverlay(data: OverlayData): void {
               text: centre.shape ?? '',
             }));
   }
-  viewer.showLabels([
-    ...overlayLabels.bondAngles,
-    ...overlayLabels.vsepr,
-    ...overlayLabels.lonePairs,
-  ]);
+  viewer.showLabels([...overlayLabels.bondAngles, ...overlayLabels.vsepr]);
 }
 
 const controller = new MoleculeController({

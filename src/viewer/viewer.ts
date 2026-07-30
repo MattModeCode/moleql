@@ -2,6 +2,14 @@ import * as NGL from 'ngl';
 import { Box3, Quaternion, Vector3 } from 'three';
 import { ClickArbiter } from './click-arbiter';
 import { needsRefit } from './framing';
+import { lonePairDirections } from './lone-pair-geometry';
+import {
+  drawnAtomRadius,
+  LOBE_OPACITY,
+  LONE_PAIR_ELECTRON_SHAPE,
+  LONE_PAIR_LOBE_SHAPE,
+  lonePairGlyphs,
+} from './lone-pair-shape';
 import {
   DEFAULT_REPRESENTATION,
   nglRepresentationName,
@@ -78,11 +86,26 @@ const FRAME_PADDING_ANGSTROM: Record<Representation, number> = {
   wireframe: 0.3,
 };
 
+/** Stand-in radius when the structure does not report one, roughly a carbon. */
+const FALLBACK_VDW_ANGSTROM = 1.7;
+
 /**
  * One overlay label: a piece of text placed at the centroid of the atoms it
  * describes. VSEPR passes a single atom, a bond angle passes its three, and the
  * centroid lands inside the angle where the reader is already looking.
  */
+/**
+ * One atom's non-bonding electron pairs.
+ *
+ * A count, not a geometry: the viewer is the only module that knows where the
+ * atoms currently are, so it is the one that works out where the pairs go. The
+ * controller passes what VSEPR said and nothing more.
+ */
+export interface ViewerLonePair {
+  readonly atom: number;
+  readonly count: number;
+}
+
 export interface ViewerLabel {
   readonly atoms: readonly number[];
   readonly text: string;
@@ -132,6 +155,14 @@ export class MoleculeViewer {
   /** The overlay text layer, kept separate so it can be cleared independently. */
   private labelComponent: NGL.Component | null = null;
   private labels: readonly ViewerLabel[] = [];
+  /**
+   * The lone-pair layers. Two components rather than one because opacity is a
+   * property of a representation, not of an individual buffer: the lobes and
+   * the electrons inside them need different values, so they cannot share.
+   */
+  private lonePairLobeComponent: NGL.Component | null = null;
+  private lonePairElectronComponent: NGL.Component | null = null;
+  private lonePairs: readonly ViewerLonePair[] = [];
   /** Kept so `dispose()` can detach them; an inline handler cannot be removed. */
   private readonly boundListeners: Array<{
     target: EventTarget;
@@ -204,9 +235,16 @@ export class MoleculeViewer {
 
       this.frame();
 
-      // A new structure invalidates the old labels: their atom indices refer to
-      // a molecule that is no longer on screen.
+      // A new structure invalidates the old annotations: their atom indices
+      // refer to a molecule that is no longer on screen.
       this.redrawLabels();
+      // Dropped rather than redrawn, which the labels above cannot afford to
+      // be. An index that survives the swap still resolves — atom 0 exists in
+      // both molecules — so redrawing would hang water's two lone pairs off
+      // whatever atom 0 happens to be now, and leave them there for the length
+      // of a sidecar round trip. A wrong lone pair in a teaching tool is worse
+      // than none; the controller re-supplies them if the overlay is on.
+      this.clearLonePairs();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to load structure: ${message}`);
@@ -222,6 +260,7 @@ export class MoleculeViewer {
       this.component = null;
     }
     this.clearLabels();
+    this.clearLonePairs();
     this.framedRadius = null;
   }
 
@@ -235,6 +274,10 @@ export class MoleculeViewer {
     if (!this.component) return;
     this.component.removeAllRepresentations();
     this.component.addRepresentation(nglRepresentationName(mode), { quality: 'high' });
+    // The atoms just changed size, and a lone-pair lobe is placed relative to
+    // the atom's drawn surface — leaving them put would sink them into a
+    // space-filling sphere or strand them off a wireframe.
+    this.redrawLonePairs();
     // Space-filling draws atoms several times larger than ball-and-stick, so
     // the framing that fitted one crops the other.
     this.autoView();
@@ -298,6 +341,125 @@ export class MoleculeViewer {
     // along with the thing it annotates, and the text ends up larger than the
     // molecule. An annotation should stay the same size whatever the zoom.
     this.labelComponent?.addRepresentation('buffer', {});
+  }
+
+  /**
+   * Replaces the lone-pair layer. As with labels, an empty list is how the
+   * overlay turns itself off.
+   */
+  showLonePairs(pairs: readonly ViewerLonePair[]): void {
+    this.lonePairs = pairs;
+    this.redrawLonePairs();
+  }
+
+  clearLonePairs(): void {
+    this.lonePairs = [];
+    this.redrawLonePairs();
+  }
+
+  private redrawLonePairs(): void {
+    for (const component of [this.lonePairLobeComponent, this.lonePairElectronComponent]) {
+      if (component) this.stage.removeComponent(component);
+    }
+    this.lonePairLobeComponent = null;
+    this.lonePairElectronComponent = null;
+    if (this.lonePairs.length === 0 || !this.component) return;
+
+    const structure = (this.component as unknown as { structure?: unknown }).structure;
+    if (!structure) return;
+
+    const lobeShape = new NGL.Shape(LONE_PAIR_LOBE_SHAPE);
+    const electronShape = new NGL.Shape(LONE_PAIR_ELECTRON_SHAPE);
+    let placed = 0;
+
+    for (const pair of this.lonePairs) {
+      const atom = this.atomGeometry(structure, pair.atom);
+      // An index that does not resolve describes a structure that is no longer
+      // displayed; a count of zero has nothing to draw. Neither is an error.
+      if (!atom) continue;
+
+      const directions = lonePairDirections(atom.position, atom.neighbours, pair.count);
+      const { lobes, electrons } = lonePairGlyphs(
+        atom.position,
+        directions,
+        drawnAtomRadius(this.representation, atom.vdw),
+      );
+
+      for (const lobe of lobes) {
+        lobeShape.addEllipsoid(
+          lobe.position,
+          lobe.colour,
+          lobe.radius,
+          lobe.majorAxis,
+          lobe.minorAxis,
+          LONE_PAIR_LOBE_SHAPE,
+        );
+        placed += 1;
+      }
+      for (const electron of electrons) {
+        electronShape.addSphere(
+          electron.position,
+          electron.colour,
+          electron.radius,
+          LONE_PAIR_ELECTRON_SHAPE,
+        );
+      }
+    }
+    if (placed === 0) return;
+
+    this.lonePairLobeComponent = this.stage.addComponentFromObject(lobeShape) ?? null;
+    // Translucent, and drawn from both sides: without `side` the camera looks
+    // straight through the near wall of the lobe and the bulb loses its volume,
+    // and without transparency the electrons it contains are simply hidden.
+    this.lonePairLobeComponent?.addRepresentation('buffer', {
+      opacity: LOBE_OPACITY,
+      side: 'double',
+      depthWrite: false,
+    });
+
+    this.lonePairElectronComponent = this.stage.addComponentFromObject(electronShape) ?? null;
+    this.lonePairElectronComponent?.addRepresentation('buffer', {});
+  }
+
+  /**
+   * An atom's position, its bonded neighbours' positions, and how big it is —
+   * everything the lone-pair geometry needs, read straight off the structure.
+   *
+   * Returns null for an index the structure does not have, which is what makes
+   * overlay data that outlived its molecule harmless.
+   */
+  private atomGeometry(
+    structure: unknown,
+    index: number,
+  ): { position: Vector3; neighbours: Vector3[]; vdw: number } | null {
+    const store = structure as {
+      atomCount?: number;
+      getAtomProxy?: (index: number) => {
+        x: number;
+        y: number;
+        z: number;
+        vdw?: number;
+        eachBondedAtom?: (callback: (bonded: { x: number; y: number; z: number }) => void) => void;
+      };
+    };
+    const count = store.atomCount ?? 0;
+    const proxyFor = store.getAtomProxy;
+    if (typeof proxyFor !== 'function') return null;
+    if (!Number.isInteger(index) || index < 0 || index >= count) return null;
+
+    const atom = proxyFor.call(store, index);
+    const neighbours: Vector3[] = [];
+    // A structure with no bond information is still drawable — the geometry
+    // module has a defined answer for an atom with no neighbours.
+    atom.eachBondedAtom?.call(atom, (bonded) => {
+      neighbours.push(new Vector3(bonded.x, bonded.y, bonded.z));
+    });
+
+    return {
+      position: new Vector3(atom.x, atom.y, atom.z),
+      neighbours,
+      vdw: typeof atom.vdw === 'number' && atom.vdw > 0 ? atom.vdw : FALLBACK_VDW_ANGSTROM,
+    };
   }
 
   private centroid(structure: unknown, atoms: readonly number[]): [number, number, number] | null {
