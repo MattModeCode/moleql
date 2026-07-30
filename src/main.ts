@@ -144,7 +144,10 @@ function renderOverlay(data: OverlayData): void {
             .filter((centre) => centre.applicable && centre.shape !== null)
             .map((centre) => ({
               atoms: [centre.atomIndex],
-              text: `${centre.symbol}: ${centre.shape ?? ''}`,
+              // The shape alone. The atom it belongs to is the one the label
+              // sits on, and repeating its symbol only makes the string longer
+              // — which on a small molecule is what buries the structure.
+              text: centre.shape ?? '',
             }));
   }
   viewer.showLabels([...overlayLabels.bondAngles, ...overlayLabels.vsepr]);

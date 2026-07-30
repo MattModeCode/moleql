@@ -158,13 +158,34 @@ centred on the camera's pivot does not merely look off — it *rotates* wrong.
 The stage also runs with depth culling off (`clipDist: 0`, `fogNear: 100`).
 NGL's defaults are tuned for proteins and slice a ten-atom molecule open.
 
-A third rule, learned the hard way: **NGL's `viewerControls` mixes accumulating
-and assigning methods behind one naming style.** `translate` and `spin` apply a
-delta; `rotate` and `center` overwrite. Nothing in the signature says which, and
-choosing wrong compiles, runs, and silently refuses to move — `orbit` built on
-`rotate` reset the scene orientation to a single frame's hand travel on every
-frame, so a fist-drag jittered around upright and never turned the molecule.
-`tests/viewer-camera.test.ts` pins the choice of call for each movement.
+A third rule, learned the hard way: **`orbit` and `pan` go through
+`stage.trackballControls`, the same layer the mouse uses. Not
+`viewerControls`.** The lower layer has three traps, and all three are silent —
+the code compiles, runs, raises nothing, and misbehaves only under a hand:
+
+- `viewerControls.rotate` *assigns* the orientation rather than adding to it, so
+  a per-frame delta pins the molecule near upright.
+- `viewerControls.spin` maps its axis through `rotationGroup.matrix`, which
+  three only rebuilds at render time. Two spins in one frame therefore derive
+  the second axis from a matrix that predates the first, injecting roll every
+  frame — visible as vibration, and it leaves the scene disagreeing with the
+  mouse trackball about which way is up.
+- `viewerControls.translate` adds its vector to the translation group, which
+  sits *inside* the rotation group, so a screen-space pan is read in the scene's
+  rotated frame and drifts further off-axis the more the molecule is turned.
+
+`trackballControls.rotate` composes both axes into one quaternion and applies it
+via `applyMatrix`; `trackballControls.pan` folds in the inverse scene rotation
+and the camera basis, and derives the pixels-to-world scale for both
+projections. `tests/viewer-camera.test.ts` pins the choice of call for each
+movement. `spinYaw` may keep using `spin` because it is one call per frame.
+
+Overlay labels set `fixedSize`, passed at the **top level** of the `Shape`
+parameters — `getBufferList()` hands the whole parameter object to the buffer,
+and the `labelParams` field the typings advertise for this is a dead default
+that nothing reads. Without `fixedSize` a label is a world-space object, so
+framing a small molecule magnifies the annotation along with it and the text
+ends up wider than the molecule. `LABEL_SIZE` is therefore in screen units.
 
 Drag-to-bond suppresses NGL's trackball for the duration by setting
 `stage.mouseControls.disabled`. This is safe because NGL dispatches

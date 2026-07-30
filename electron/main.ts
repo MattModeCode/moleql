@@ -132,6 +132,19 @@ function attachSmokeCheck(window: BrowserWindow): void {
         );
         await settleFor(2500);
       }
+      // MOLEQL_SMOKE=overlays switches both overlays on. They start off, so the
+      // one thing they can get wrong — labels large enough to bury the molecule
+      // they annotate — is invisible to every other smoke run.
+      if (process.env.MOLEQL_SMOKE === 'overlays') {
+        await window.webContents.executeJavaScript(
+          `for (const id of ['overlay-bond-angles', 'overlay-vsepr']) {
+             const box = document.getElementById(id);
+             if (box && !box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); }
+           }
+           true`,
+        );
+        await settleFor(3500);
+      }
       await finish();
     })();
   });

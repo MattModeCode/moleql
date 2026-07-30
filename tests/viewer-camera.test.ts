@@ -1,18 +1,24 @@
 // @vitest-environment jsdom
 
 /**
- * Which NGL camera call each viewer movement routes through.
+ * Which NGL call each viewer movement routes through.
  *
- * This looks like testing the library, and it is not. NGL's `viewerControls`
- * mixes two kinds of method behind one naming style: `translate` and `spin`
- * accumulate, while `rotate` and `center` *assign*. Nothing in the signature
- * says which is which, and picking the wrong one produces a viewer that
- * compiles, runs, reports no error, and quietly refuses to move — a fist-drag
- * orbit built on `rotate` reset the orientation to one frame's hand travel
- * every frame, so the molecule jittered around upright instead of turning.
+ * This looks like testing the library, and it is not. NGL exposes two layers
+ * that both look like camera APIs, and picking from the wrong one produces a
+ * viewer that compiles, runs, reports no error, and misbehaves in ways only a
+ * human with a webcam notices:
  *
- * The stage is mocked because the real one wants WebGL. What is under test is
- * the choice of call, which is exactly where the bug lived.
+ * - `viewerControls.rotate` *assigns* the scene orientation rather than adding
+ *   to it, so driving it per frame pinned the molecule near upright.
+ * - `viewerControls.spin` maps its axis through `rotationGroup.matrix`, which
+ *   three only refreshes at render time, so two spins in one frame computed the
+ *   second axis from a stale matrix and injected roll every frame.
+ * - `viewerControls.translate` adds its vector inside the rotation group, so a
+ *   screen-space pan drifts off-axis once the scene has been turned.
+ *
+ * `trackballControls` is the layer that handles all three, and it is what the
+ * mouse already uses — which is the architecture rule the gesture layer is
+ * supposed to follow. These tests pin that choice.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -27,10 +33,18 @@ const controls = {
   getCameraDistance: vi.fn(() => -20),
 };
 
+const trackball = {
+  rotate: vi.fn(),
+  pan: vi.fn(),
+  zoom: vi.fn(),
+  rotateSpeed: 2,
+};
+
 vi.mock('ngl', () => {
   class Stage {
     parameters = { rotateSpeed: 2 };
     viewerControls = controls;
+    trackballControls = trackball;
     mouseControls = { disabled: false };
     pickingControls = { pick: vi.fn() };
     signals = { clicked: { add: vi.fn() } };
@@ -61,74 +75,93 @@ describe('MoleculeViewer camera commands', () => {
 
   beforeEach(() => {
     for (const spy of Object.values(controls)) spy.mockClear();
+    trackball.rotate.mockClear();
+    trackball.pan.mockClear();
+    trackball.zoom.mockClear();
     controls.getCameraDistance.mockReturnValue(-20);
     viewer = new MoleculeViewer(document.createElement('div'));
   });
 
   describe('orbit', () => {
-    it('never uses viewerControls.rotate, which assigns rather than accumulates', () => {
-      // The regression. `rotate` replaces the scene's orientation outright, so
-      // driving it with a per-frame delta pins the molecule near upright.
+    it('goes through the trackball, in one call', () => {
+      viewer.orbit(0.05, 0.02);
+
+      expect(trackball.rotate).toHaveBeenCalledTimes(1);
+    });
+
+    it('never touches viewerControls.rotate, which assigns rather than accumulates', () => {
       viewer.orbit(0.05, 0.02);
 
       expect(controls.rotate).not.toHaveBeenCalled();
     });
 
-    it('accumulates two world-axis spins', () => {
+    it('never composes rotation from separate spins, which read a stale matrix', () => {
+      // Two spins in one frame derived the second axis from `rotationGroup
+      // .matrix` before three had rebuilt it from the first, so every frame
+      // added a little roll: the vibration during a fist-drag, and the reason
+      // the mouse trackball no longer agreed on upright afterwards.
       viewer.orbit(0.05, 0.02);
 
-      expect(controls.spin).toHaveBeenCalledTimes(2);
+      expect(controls.spin).not.toHaveBeenCalled();
     });
 
-    it('yaws on horizontal travel and pitches on vertical', () => {
+    it('scales radians into the pixel drag the trackball expects', () => {
+      // trackball.rotate derives its angles as rotateSpeed * x * 0.01, so a
+      // radian costs 100 / rotateSpeed pixels. Getting this wrong is silent:
+      // the molecule still turns, just at the wrong speed.
       viewer.orbit(0.05, 0.02);
 
-      const [yawAxis, yawAngle] = controls.spin.mock.calls[0] as [
-        { x: number; y: number; z: number },
-        number,
-      ];
-      const [pitchAxis, pitchAngle] = controls.spin.mock.calls[1] as [
-        { x: number; y: number; z: number },
-        number,
-      ];
-
-      expect([yawAxis.x, yawAxis.y, yawAxis.z]).toEqual([0, 1, 0]);
-      expect([pitchAxis.x, pitchAxis.y, pitchAxis.z]).toEqual([1, 0, 0]);
-      expect(yawAngle).toBeCloseTo(0.05);
-      expect(pitchAngle).toBeCloseTo(0.02);
+      const [x, y] = trackball.rotate.mock.calls[0] as [number, number];
+      expect(Math.abs(x * (trackball.rotateSpeed * 0.01))).toBeCloseTo(0.05);
+      expect(Math.abs(y * (trackball.rotateSpeed * 0.01))).toBeCloseTo(0.02);
     });
 
     it('carries the sign of the drag, so opposite travel unwinds the rotation', () => {
       viewer.orbit(0.05, 0);
       viewer.orbit(-0.05, 0);
 
-      const first = controls.spin.mock.calls[0]?.[1] as number;
-      const third = controls.spin.mock.calls[2]?.[1] as number;
+      const first = trackball.rotate.mock.calls[0]?.[0] as number;
+      const second = trackball.rotate.mock.calls[1]?.[0] as number;
 
-      expect(third).toBeCloseTo(-first);
+      expect(second).toBeCloseTo(-first);
     });
 
-    it('repeated orbits keep spinning rather than re-setting the same pose', () => {
+    it('repeated orbits keep accumulating rather than re-setting the same pose', () => {
       viewer.orbit(0.05, 0);
       viewer.orbit(0.05, 0);
       viewer.orbit(0.05, 0);
 
-      // Six spins: three orbits, each a yaw and a pitch. Every one is applied
-      // on top of the last, which is what "it actually rotates" means.
-      expect(controls.spin).toHaveBeenCalledTimes(6);
+      expect(trackball.rotate).toHaveBeenCalledTimes(3);
       expect(controls.rotate).not.toHaveBeenCalled();
     });
   });
 
-  describe('the other camera moves', () => {
-    it('pans by translating, which accumulates, not by centring, which assigns', () => {
-      viewer.pan(0.1, 0.1);
+  describe('pan', () => {
+    it('goes through the trackball, which folds in the scene rotation', () => {
+      viewer.pan(0.1, 0.2);
 
-      expect(controls.translate).toHaveBeenCalledTimes(1);
+      expect(trackball.pan).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not translate directly, which would read the vector in the rotated frame', () => {
+      // The bug a user reports as "after rotating, pinch-drag moves it in the
+      // wrong direction" — they are pointing in screen space and cannot
+      // compensate for rotations the scene accumulated.
+      viewer.pan(0.1, 0.2);
+
+      expect(controls.translate).not.toHaveBeenCalled();
       expect(controls.center).not.toHaveBeenCalled();
     });
 
-    it('spins yaw about the vertical axis', () => {
+    it('converts viewport fractions to pixels', () => {
+      viewer.pan(0.1, 0.2);
+
+      expect(trackball.pan).toHaveBeenCalledWith(0.1 * 800, 0.2 * 600);
+    });
+  });
+
+  describe('the other camera moves', () => {
+    it('spins yaw about the vertical axis, which is safe as a single call', () => {
       viewer.spinYaw(0.3);
 
       expect(controls.spin).toHaveBeenCalledTimes(1);

@@ -1,5 +1,5 @@
 import * as NGL from 'ngl';
-import { Box3, PerspectiveCamera, Vector3 } from 'three';
+import { Box3, Vector3 } from 'three';
 import { ClickArbiter } from './click-arbiter';
 import { needsRefit } from './framing';
 import {
@@ -9,11 +9,15 @@ import {
 } from './representation';
 
 /**
- * Overlay glyph height, in Ångström — the same units the molecule is drawn in.
- * A C–C bond is about 1.5 Å, so anything near that buries the structure the
- * label is meant to annotate.
+ * Overlay glyph size.
+ *
+ * Screen units, not Ångström — `fixedSize` in `LABEL_BUFFER_PARAMS` is what
+ * decouples the label from the scene's scale, and it changes what this number
+ * means. That is worth stating because the original value here was tuned as a
+ * world measurement and reducing it did nothing: while the text scaled with the
+ * camera, framing a small molecule magnified the label to match.
  */
-const LABEL_SIZE = 0.9;
+const LABEL_SIZE = 2.8;
 
 /**
  * How far the pointer must travel between press and release before it counts as
@@ -38,13 +42,28 @@ const DRAG_THRESHOLD_PX = 5;
  * the palette, rounded up.
  */
 /**
- * Radians of orbit per unit of `orbit()`'s input.
+ * Text-buffer settings for the overlay labels.
  *
- * The gesture layer's input is already scaled to something drag-like by the
- * classifier, and the spike this was ported from applied its rotation directly
- * in radians. One keeps the two in step.
+ * These go at the *top level* of the Shape's parameters, which reads wrong and
+ * is not: `Shape.getBufferList()` hands `this.parameters` — the whole object —
+ * straight to the buffer constructor. The `labelParams` field that the typings
+ * advertise for exactly this purpose is a dead default in this version of NGL;
+ * nothing ever reads it. Hence the cast: the values are real buffer parameters,
+ * but `ShapeParameters` does not admit them.
+ *
+ * `fixedSize` is the one that matters. Without it a label is a world-space
+ * object, so framing a small molecule pulls the camera in and magnifies the
+ * annotation along with the thing it annotates — which is how a two-word label
+ * ends up wider than the molecule. Fixed size holds it constant on screen at
+ * any zoom. The background chip keeps small text legible where it crosses a
+ * pale atom.
  */
-const ORBIT_RADIANS_PER_UNIT = 1;
+const LABEL_BUFFER_PARAMS = {
+  fixedSize: true,
+  showBackground: true,
+  backgroundColor: 'black',
+  backgroundOpacity: 0.6,
+} as unknown as ConstructorParameters<typeof NGL.Shape>[1];
 
 const FRAME_PADDING_ANGSTROM: Record<Representation, number> = {
   'ball-and-stick': 0.8,
@@ -233,7 +252,17 @@ export class MoleculeViewer {
     const structure = (this.component as unknown as { structure?: unknown }).structure;
     if (!structure) return;
 
-    const shape = new NGL.Shape('overlay-labels');
+    // Text buffer settings belong to the Shape, not to the representation added
+    // to its component: the buffers are built during `getBufferList()`, from
+    // `labelParams`, before any representation exists to be configured.
+    //
+    // `fixedSize` is the one that matters. Without it a label is a world-space
+    // object, so framing a small molecule pulls the camera in and magnifies the
+    // annotation along with the thing it annotates — which is how a label ends
+    // up larger than the molecule. Fixed size keeps it constant on screen at
+    // any zoom. The background chip keeps small text legible where it crosses a
+    // pale atom.
+    const shape = new NGL.Shape('overlay-labels', LABEL_BUFFER_PARAMS);
     let placed = 0;
     for (const label of this.labels) {
       const position = this.centroid(structure, label.atoms);
@@ -246,6 +275,11 @@ export class MoleculeViewer {
     if (placed === 0) return;
 
     this.labelComponent = this.stage.addComponentFromObject(shape) ?? null;
+    // `fixedSize` renders the text at a constant pixel size instead of scaling
+    // it with the scene. Without it a label is a world-space object: framing a
+    // small molecule pulls the camera close, which magnifies the annotation
+    // along with the thing it annotates, and the text ends up larger than the
+    // molecule. An annotation should stay the same size whatever the zoom.
     this.labelComponent?.addRepresentation('buffer', {});
   }
 
@@ -342,20 +376,22 @@ export class MoleculeViewer {
    * Orbits the camera as if the user dragged the mouse.
    * dx/dy are fractions of the viewport (0 to 1 is a full drag across).
    */
-  orbit(dxFraction: number, dyFraction: number): void {
-    // `viewerControls.rotate` is an absolute setter, not a delta:
+  orbit(dxRadians: number, dyRadians: number): void {
+    // Also the trackball, and for a subtler reason than pan.
     //
-    //   rotate (q) { this.viewer.rotationGroup.setRotationFromQuaternion(q) }
+    // `viewerControls.spin` reads `rotationGroup.matrix` to map its axis into
+    // the scene's frame, but `rotateOnAxis` only writes the quaternion — three
+    // refreshes `matrix` at render time. Two spins in one frame therefore
+    // computed the second axis from a matrix that predated the first, so every
+    // frame injected a little roll. That is the vibration during a fist-drag,
+    // and the accumulated roll is why the scene afterwards no longer lined up
+    // with the mouse trackball's idea of upright.
     //
-    // Feeding it one frame's movement therefore *replaced* the orientation with
-    // a near-identity rotation on every frame, so a fist-drag jittered around
-    // upright instead of turning the molecule. `spin` accumulates — it is what
-    // auto-rotate already uses, and what makes that work — and it transforms
-    // the axis into the scene's local frame first, so these stay world axes.
-    //
-    // Horizontal hand travel yaws, vertical pitches, as a mouse orbit drag does.
-    this.stage.viewerControls.spin(new Vector3(0, 1, 0), dxFraction * ORBIT_RADIANS_PER_UNIT);
-    this.stage.viewerControls.spin(new Vector3(1, 0, 0), dyFraction * ORBIT_RADIANS_PER_UNIT);
+    // `trackballControls.rotate` composes both axes into one quaternion and
+    // applies it once via `applyMatrix`, which re-derives the matrix as it
+    // goes. One call, no stale read, no roll.
+    const perRadian = 100 / this.stage.trackballControls.rotateSpeed;
+    this.stage.trackballControls.rotate(-dxRadians * perRadian, -dyRadians * perRadian);
   }
 
   /**
@@ -363,21 +399,21 @@ export class MoleculeViewer {
    * dx/dy are fractions of the viewport.
    */
   pan(dxFraction: number, dyFraction: number): void {
-    const viewer = this.stage.viewer;
-    const distX = dxFraction * viewer.width;
-    const distY = dyFraction * viewer.height;
-
-    // Screen fractions have to become world units, and how many world units a
-    // pixel covers depends on the projection: a perspective camera's view grows
-    // with distance, an orthographic one's does not.
-    const distance = Math.abs(this.stage.viewerControls.getCameraDistance());
-    const camera = viewer.camera;
-    const scale =
-      camera instanceof PerspectiveCamera
-        ? (2 * Math.tan((camera.fov * Math.PI) / 180 / 2) * distance) / viewer.height
-        : (camera.top - camera.bottom) / camera.zoom / viewer.height;
-
-    this.stage.viewerControls.translate(new Vector3(-distX * scale, distY * scale, 0));
+    // Delegated to the trackball — the same call the mouse makes — because a
+    // screen-space delta is not a world-space one once the scene has been
+    // turned. `viewerControls.translate` adds its vector to the translation
+    // group, which lives *inside* the rotation group, so the vector is read in
+    // the scene's rotated frame. Panning therefore drifted further off-axis the
+    // more the molecule had been rotated, which is exactly what a user cannot
+    // compensate for: they are pointing in screen space.
+    //
+    // `trackballControls.pan` folds in the inverse scene rotation and the
+    // camera basis before translating, and derives the pixels-to-world scale
+    // for both projections itself.
+    this.stage.trackballControls.pan(
+      dxFraction * this.stage.viewer.width,
+      dyFraction * this.stage.viewer.height,
+    );
   }
 
   /**
