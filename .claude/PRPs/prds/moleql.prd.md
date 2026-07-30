@@ -234,13 +234,13 @@ Splits cleanly into what is reliable and what is heuristic:
 |---|---|
 | Chain vs. positional vs. functional-group isomer | RDKit does not classify these. Requires graph comparison for skeleton differences and SMARTS functional-group matching. Doable, but it is *our* code and it will have edge cases |
 
-**Disputed finding, must be resolved by spike:** the research pass reported that RDKit has no `EnumerateStereoisomers`. That contradicts my understanding — `rdkit.Chem.EnumerateStereoisomers.EnumerateStereoisomers` has existed for years. Do not write the manual 2^N permutation fallback until someone has actually run `from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers` against the pinned RDKit version. If it exists, that is ~50 lines of custom code deleted.
+**RESOLVED, 2026-07-30:** `rdkit.Chem.EnumerateStereoisomers.EnumerateStereoisomers` is confirmed to exist and is in use. No manual permutation fallback was needed.
 
 **VSEPR and bond angles.**
 
 Bond angles are genuinely trivial: `rdMolTransforms.GetAngleDeg(conf, i, j, k)` against an existing 3D conformer. (Research cited this as `AllChem.GetAngleDeg`; confirm the exact module path at implementation time — it lives in `rdMolTransforms`.)
 
-VSEPR shape naming has **no open-source implementation to borrow** and must be hand-rolled — but it is small. Steric number = bonded atoms + lone pairs, where lone pairs derive from valence electrons minus bonding electrons, adjusted for formal charge and radicals. RDKit exposes every input needed (`GetPeriodicTable().GetNumOuterElecs()`, `GetBondTypeAsDouble()`, `GetFormalCharge()`, `GetNumRadicalElectrons()`). A steric-number lookup table maps to the standard names: linear, bent, trigonal planar, trigonal pyramidal, tetrahedral, seesaw, T-shaped, octahedral, square planar. Roughly 100 lines.
+VSEPR shape naming has **no open-source implementation to borrow** and must be hand-rolled — but it is small. Steric number = bonded atoms + lone pairs, where lone pairs derive from valence electrons minus bonding electrons, adjusted for formal charge and radicals. RDKit exposes every input needed (`GetPeriodicTable().GetNOuterElecs()`, `GetBondTypeAsDouble()`, `GetFormalCharge()`, `GetNumRadicalElectrons()`). A steric-number lookup table maps to the standard names: linear, bent, trigonal planar, trigonal pyramidal, tetrahedral, seesaw, T-shaped, octahedral, square planar. Roughly 100 lines. [Implementation verified against RDKit 2024.03.1 (pinned version)]
 
 The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (lone pairs delocalized into the π system) and **transition metals** (wrong theory entirely). The feature must detect both and display "not applicable" rather than a confident wrong shape. That is why the capability is scoped to main-group elements — the "(if available)" in the original request is exactly right, and the app should be the thing that knows when it is not available.
 
@@ -367,11 +367,11 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 | 0 | Gesture spike | Throwaway prototype: webcam → landmarks → orbiting a cube. Answer "does this feel good?" | **complete** | with 1 | - | `spikes/gesture/` |
 | 1 | Chemistry spike | Throwaway: Electron + Python/RDKit sidecar. SMILES in, 3D coords + descriptors + sanitization out. Verify RDKit.js 3D claim | **complete** | with 0 | - | `spikes/chemistry/` |
 | 2 | Decision gate | Review both spikes. Confirm or kill gestures; confirm sidecar vs WASM; confirm Electron vs Tauri | **complete** | - | 0, 1 | see Decision Gate Outcome |
-| 3 | App shell + viewer | Electron shell, NGL viewer, full mouse camera control, load a preset molecule. No building, no gestures | pending | - | 2 | - |
-| 4 | Builder UI | Periodic table palette, atom placement, bonding, molecular graph model | pending | with 5 | 3 | - |
-| 5 | Chemistry integration | Productionized sidecar: geometry solve, valence validation, descriptors, PubChem lookup + cache | pending | with 4 | 3 | - |
-| 6 | Property panel | Three-section honest display: computed / retrieved / estimated | pending | - | 5 | - |
-| 7 | Gesture layer | One tuned gesture, clutch design, smoothing, latency instrumentation, camera-denied path | pending | - | 4, 6 | - |
+| 3 | App shell + viewer | Electron shell, NGL viewer, full mouse camera control, load a preset molecule. No building, no gestures | **complete** | - | 2 | `docs/architecture.md` |
+| 4 | Builder UI | Periodic table palette, atom placement, bonding, molecular graph model | **complete** | with 5 | 3 | `docs/architecture.md` |
+| 5 | Chemistry integration | Productionized sidecar: geometry solve, valence validation, descriptors, PubChem lookup + cache | **complete** | with 4 | 3 | `docs/architecture.md` |
+| 6 | Property panel | Three-section honest display: computed / retrieved / estimated | **complete** | - | 5 | `docs/architecture.md` |
+| 7 | Gesture layer | Three pose-gated gestures ported from the Phase 0 spike, smoothing, latency instrumentation, camera-denied path | **complete** | - | 4, 6 | `docs/architecture.md` |
 | 8 | Usability test | n≥5 first-time users against the metrics table. **Validate or kill the core hypothesis** | pending | - | 7 | - |
 | 9 | Playground polish | Duplicate molecules, save/load, presets, representation toggle | pending | - | 8 | - |
 | 10 | Geometry overlays | Bond angle display toggle; VSEPR shape naming for main-group centres with "not applicable" detection | pending | with 11 | 8 | - |

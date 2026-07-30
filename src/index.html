@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      This tag, not the main process, is what protects production: Electron's
+      webRequest headers never fire for file:// responses, so a packaged app
+      would otherwise run with no policy at all.
+
+      'wasm-unsafe-eval' is MediaPipe compiling its hand-tracking runtime.
+      'unsafe-inline' styles cover Vite's HMR injection and NGL's tooltip. The
+      websocket entry is scoped to the dev server's exact port, so HMR works
+      without granting a host wildcard. No external origin appears anywhere:
+      camera frames and molecules stay on this machine, and PubChem is reached
+      from the main process instead.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: data: ws://localhost:5273; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>MoleQL</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" role="application" aria-label="MoleQL molecular playground">
+      <!-- Viewport: the 3D molecular structure display -->
+      <div id="viewport" role="region" aria-label="3D molecular viewer"></div>
+
+      <!-- Strip: always-on formula, name, warnings. Survives focus mode, so
+           the molecule on screen is never anonymous. -->
+      <div id="strip" role="region" aria-live="polite" aria-label="Structure information"></div>
+
+      <!--
+        The rail. Four disclosures, only the first open by default: with all of
+        them expanded at once the periodic table — the thing the app is for —
+        was squeezed into a couple of rows at the top of a scroll.
+      -->
+      <div id="rail">
+        <section class="rail-section">
+          <h2 class="rail-heading">
+            <button
+              type="button"
+              class="rail-header"
+              data-section="palette"
+              aria-controls="palette"
+              aria-expanded="true"
+            >
+              <span class="rail-chevron" aria-hidden="true"></span>
+              Build
+            </button>
+          </h2>
+          <!-- Palette: periodic table element selector -->
+          <aside id="palette" role="region" aria-label="Element palette"></aside>
+        </section>
+
+        <section class="rail-section">
+          <h2 class="rail-heading">
+            <button
+              type="button"
+              class="rail-header"
+              data-section="settings"
+              aria-controls="settings"
+              aria-expanded="false"
+            >
+              <span class="rail-chevron" aria-hidden="true"></span>
+              Display
+            </button>
+          </h2>
+          <!-- Settings: auto-rotate, gestures, overlays, representation, presets -->
+          <section id="settings" role="region" aria-label="Display settings" hidden>
+            <div class="setting-group">
+              <label>
+                <input type="checkbox" id="autorotate-enabled" aria-label="Enable auto-rotate" />
+                <span>Auto-rotate</span>
+              </label>
+              <div class="setting-subgroup">
+                <label for="autorotate-speed">Speed:</label>
+                <input
+                  type="range"
+                  id="autorotate-speed"
+                  min="1"
+                  max="60"
+                  value="12"
+                  aria-label="Auto-rotate speed in degrees per second"
+                />
+                <span id="autorotate-speed-value">12</span>
+                <span>°/s</span>
+              </div>
+            </div>
+            <div class="setting-group">
+              <label>
+                <input type="checkbox" id="gesture-enabled" aria-label="Enable hand gestures" />
+                <span>Hand gestures</span>
+              </label>
+            </div>
+            <div class="setting-group">
+              <label>
+                <input type="checkbox" id="overlay-bond-angles" aria-label="Show bond angles" />
+                <span>Bond angles</span>
+              </label>
+            </div>
+            <div class="setting-group">
+              <label>
+                <input type="checkbox" id="overlay-vsepr" aria-label="Show VSEPR shapes" />
+                <span>VSEPR shapes</span>
+              </label>
+            </div>
+            <div class="setting-group">
+              <label>
+                <input
+                  type="checkbox"
+                  id="overlay-lone-pairs"
+                  aria-label="Show non-bonding electron pairs"
+                />
+                <span>Electron pairs</span>
+              </label>
+            </div>
+            <div class="setting-group">
+              <label for="representation-select">Display style:</label>
+              <select id="representation-select" aria-label="Molecular representation">
+                <option value="ball-and-stick">Ball and stick</option>
+                <option value="space-filling">Space filling</option>
+                <option value="wireframe">Wireframe</option>
+              </select>
+            </div>
+          </section>
+        </section>
+
+        <section class="rail-section">
+          <h2 class="rail-heading">
+            <button
+              type="button"
+              class="rail-header"
+              data-section="library"
+              aria-controls="library"
+              aria-expanded="false"
+            >
+              <span class="rail-chevron" aria-hidden="true"></span>
+              Library
+            </button>
+          </h2>
+          <!-- Library panel -->
+          <section id="library" role="region" aria-label="Molecule library" hidden></section>
+        </section>
+
+        <section class="rail-section">
+          <h2 class="rail-heading">
+            <button
+              type="button"
+              class="rail-header"
+              data-section="formula"
+              aria-controls="formula-search"
+              aria-expanded="false"
+            >
+              <span class="rail-chevron" aria-hidden="true"></span>
+              Formula search
+            </button>
+          </h2>
+          <!-- Formula search -->
+          <section id="formula-search" role="region" aria-label="Formula search" hidden></section>
+        </section>
+      </div>
+
+      <div id="rail-actions">
+        <button id="panel-toggle" aria-controls="panel" aria-expanded="false">Properties</button>
+        <button
+          id="focus-toggle"
+          type="button"
+          aria-pressed="false"
+          title="Hide everything but the molecule (F)"
+        >
+          Focus
+        </button>
+      </div>
+
+      <!-- Panel: slide-over detail view -->
+      <div id="panel" role="region" aria-label="Property panel" hidden></div>
+
+      <!-- The only control that survives focus mode, so it is never a dead end -->
+      <button id="focus-exit" type="button" hidden title="Leave focus mode (Escape)">
+        Exit focus
+      </button>
+
+      <!-- Camera preview: gesture layer webcam -->
+      <div id="camera-preview" role="region" aria-label="Camera preview for hand tracking" hidden>
+        <video id="camera-video" playsinline muted></video>
+        <canvas id="camera-overlay"></canvas>
+      </div>
+
+      <!-- HUD: gesture recognition overlay -->
+      <div
+        id="gesture-hud"
+        role="region"
+        aria-label="Gesture recognition indicator"
+        aria-live="assertive"
+        hidden
+      ></div>
+
+      <!-- Toast: transient notifications -->
+      <div id="toast" role="region" aria-live="polite" aria-label="Notifications"></div>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,49 @@
+{
+  "name": "moleql",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gesture-controlled molecular playground: build a molecule, see honest 3D chemistry, turn it with your hands.",
+  "license": "MIT",
+  "main": "dist-electron/electron/main.js",
+  "type": "commonjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MattModeCode/MoleQL.git"
+  },
+  "homepage": "https://github.com/MattModeCode/MoleQL#readme",
+  "bugs": {
+    "url": "https://github.com/MattModeCode/MoleQL/issues"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build:main && npm run build:renderer",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "start": "npm run build && electron .",
+    "smoke": "npm run build && MOLEQL_SMOKE=1 electron .",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:live": "vitest run --config vitest.live.config.mts",
+    "test:py": "sidecar/.venv/bin/python -m pytest sidecar -q",
+    "setup:py": "node scripts/setup-sidecar.mjs",
+    "fetch:model": "node scripts/fetch-model.mjs",
+    "copy:wasm": "node scripts/copy-mediapipe-wasm.mjs",
+    "postinstall": "node scripts/fetch-model.mjs && node scripts/copy-mediapipe-wasm.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@types/three": "^0.158.3",
+    "@vitest/coverage-v8": "^3.2.7",
+    "electron": "^43.2.0",
+    "jsdom": "^30.0.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.2.0",
+    "vitest": "^3.2.7"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.35",
+    "ngl": "^2.4.0"
+  }
+}

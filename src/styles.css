@@ -1,0 +1,1159 @@
+* {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: #0a0e27;
+  color: #e0e0e0;
+  line-height: 1.5;
+}
+
+#app {
+  display: grid;
+  /* Wide enough for a true 18-column periodic table with legible symbols. At
+     240px the table needed ~466px and was silently clipped after group 9, which
+     hid carbon, nitrogen and oxygen — the three elements a learner reaches for
+     first. The palette is the core interaction, so it gets the room. */
+  grid-template-columns: minmax(360px, 400px) 1fr;
+  grid-template-rows: auto 1fr auto;
+  width: 100vw;
+  height: 100vh;
+  gap: 0;
+  position: relative;
+}
+
+/* Viewport: 3D viewer spans all rows of column 2 */
+#viewport {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  background: #111827;
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ---------- The rail: one scroll, four disclosures ---------- */
+
+#rail {
+  grid-column: 1;
+  grid-row: 2;
+  background: #0f1419;
+  border-right: 1px solid #2a2f3f;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-section {
+  border-bottom: 1px solid #2a2f3f;
+  /* An open section may grow; a closed one is just its header. Neither may be
+     squashed by a sibling, which is what buried the periodic table before. */
+  flex: 0 0 auto;
+}
+
+.rail-heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.rail-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #131a22;
+  border: none;
+  color: #e0e0e0;
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.rail-header:hover {
+  background: #1c2530;
+}
+
+.rail-header:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.rail-header[aria-expanded='true'] {
+  color: #60a5fa;
+}
+
+/* A triangle that points right when closed and down when open. */
+.rail-chevron {
+  width: 0;
+  height: 0;
+  flex: 0 0 auto;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 6px solid currentColor;
+  transition: transform 120ms ease;
+}
+
+.rail-header[aria-expanded='true'] .rail-chevron {
+  transform: rotate(90deg);
+}
+
+/* ---------- Rail actions: the buttons under the rail ---------- */
+
+#rail-actions {
+  grid-column: 1;
+  grid-row: 3;
+  display: flex;
+  gap: 1px;
+  background: #2a2f3f;
+  border-top: 1px solid #2a2f3f;
+  border-right: 1px solid #2a2f3f;
+}
+
+#rail-actions > button {
+  flex: 1;
+  background: #1e293b;
+  border: none;
+  color: #e0e0e0;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+#rail-actions > button:hover {
+  background: #334155;
+}
+
+#rail-actions > button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+#rail-actions > button[aria-expanded='true'],
+#rail-actions > button[aria-pressed='true'] {
+  background: #334155;
+  color: #60a5fa;
+}
+
+/* ---------- Focus mode: the molecule and its name, nothing else ---------- */
+
+body.focus-mode #app {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+}
+
+body.focus-mode #rail,
+body.focus-mode #rail-actions {
+  display: none;
+}
+
+body.focus-mode #viewport {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+/* The strip becomes a single quiet line across the top rather than a column. */
+body.focus-mode #strip {
+  grid-column: 1;
+  grid-row: 1;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+#focus-exit {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 150;
+  background: rgba(31, 41, 55, 0.9);
+  border: 1px solid #2a2f3f;
+  border-radius: 4px;
+  color: #e0e0e0;
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#focus-exit:hover {
+  background: rgba(51, 65, 85, 0.95);
+}
+
+#viewport canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Always-on strip: formula, name, valence warning, status */
+#strip {
+  grid-column: 1;
+  grid-row: 1;
+  background: #0f1419;
+  border-bottom: 1px solid #2a2f3f;
+  border-right: 1px solid #2a2f3f;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.molecule-strip-formula {
+  font-weight: 600;
+  color: #60a5fa;
+}
+
+.molecule-strip-name {
+  color: #fbbf24;
+  font-size: 12px;
+}
+
+.molecule-strip-warning {
+  color: #f87171;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid #dc2626;
+  border-radius: 3px;
+  padding: 6px 8px;
+}
+
+.molecule-strip-status {
+  color: #9ca3af;
+  font-size: 11px;
+  font-style: italic;
+}
+
+/* Palette: periodic table and tools. The rail owns the scroll now. */
+#palette {
+  padding: 8px;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Any disclosure the shell has closed. `hidden` alone loses to `display: flex`. */
+#palette[hidden],
+#settings[hidden],
+#library[hidden],
+#formula-search[hidden] {
+  display: none;
+}
+
+/* Controls sit in rows, not stacks: stacked full-width buttons pushed the
+   periodic table — the thing the user actually came for — below the fold. */
+.palette-tools-section,
+.palette-bond-section,
+.palette-history-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.palette-tools-section .palette-tool-button,
+.palette-bond-section .palette-bond-button,
+.palette-history-section .palette-history-button {
+  flex: 1 1 auto;
+}
+
+/* The label introduces the row it belongs to, so it takes the full width. */
+.palette-section-label {
+  flex: 1 0 100%;
+}
+
+.palette-section-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: #6b7280;
+  letter-spacing: 0.05em;
+}
+
+.palette-tool-button,
+.palette-bond-button,
+.palette-history-button {
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.palette-tool-button:hover,
+.palette-bond-button:hover,
+.palette-history-button:hover {
+  background: #374151;
+  border-color: #4b5563;
+}
+
+.palette-tool-button:focus-visible,
+.palette-bond-button:focus-visible,
+.palette-history-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.palette-tool-button[aria-pressed='true'],
+.palette-bond-button[aria-pressed='true'] {
+  background: #3b82f6;
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.3);
+}
+
+.palette-tool-button:disabled,
+.palette-bond-button:disabled,
+.palette-history-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background: #111827;
+}
+
+/* Periodic table grid layout */
+.palette-periodic-table {
+  display: grid;
+  grid-template-columns: repeat(18, minmax(18px, 1fr));
+  gap: 2px;
+  padding: 4px 0;
+  /* Scroll rather than clip: a table wider than its column must stay reachable,
+     because a silently cut-off column looks like a missing element, not a
+     missing scrollbar. */
+  overflow-x: auto;
+  /* And never squash vertically. As a flex child this defaults to shrinking,
+     which let the library and formula-search panels compress the table to a
+     row and a half — hiding most of the periodic table, which is the core
+     interaction of the whole product. The palette scrolls; the table does not
+     shrink. */
+  flex-shrink: 0;
+}
+
+.palette-element-tile {
+  aspect-ratio: 1;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 2px;
+  padding: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #e0e0e0;
+  cursor: pointer;
+  transition: all 100ms ease;
+  /* CPK colours run from near-black (carbon) to near-white (hydrogen), so the
+     symbol needs a shadow on both sides of that range to stay readable. */
+  /* No text shadow: the tile's text colour is chosen per element from its CPK
+     luminance (see palette-view.ts), which is what actually carries contrast. A
+     shadow on top of that only muddies the glyph. */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  min-width: 18px;
+}
+
+/* Position tiles via data attributes: 18-column grid with gaps at lanthanides/actinides */
+.palette-element-tile[data-group='1'] { grid-column: 1; }
+.palette-element-tile[data-group='2'] { grid-column: 2; }
+.palette-element-tile[data-group='3'] { grid-column: 3; }
+.palette-element-tile[data-group='4'] { grid-column: 4; }
+.palette-element-tile[data-group='5'] { grid-column: 5; }
+.palette-element-tile[data-group='6'] { grid-column: 6; }
+.palette-element-tile[data-group='7'] { grid-column: 7; }
+.palette-element-tile[data-group='8'] { grid-column: 8; }
+.palette-element-tile[data-group='9'] { grid-column: 9; }
+.palette-element-tile[data-group='10'] { grid-column: 10; }
+.palette-element-tile[data-group='11'] { grid-column: 11; }
+.palette-element-tile[data-group='12'] { grid-column: 12; }
+.palette-element-tile[data-group='13'] { grid-column: 13; }
+.palette-element-tile[data-group='14'] { grid-column: 14; }
+.palette-element-tile[data-group='15'] { grid-column: 15; }
+.palette-element-tile[data-group='16'] { grid-column: 16; }
+.palette-element-tile[data-group='17'] { grid-column: 17; }
+.palette-element-tile[data-group='18'] { grid-column: 18; }
+
+.palette-element-tile[data-period='1'] { grid-row: 1; }
+.palette-element-tile[data-period='2'] { grid-row: 2; }
+.palette-element-tile[data-period='3'] { grid-row: 3; }
+.palette-element-tile[data-period='4'] { grid-row: 4; }
+.palette-element-tile[data-period='5'] { grid-row: 5; }
+
+.palette-element-tile:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: 0 0 8px rgba(96, 165, 250, 0.2);
+}
+
+.palette-element-tile:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -1px;
+}
+
+.palette-element-tile[aria-pressed='true'] {
+  border: 2px solid #60a5fa;
+  box-shadow: inset 0 0 4px rgba(96, 165, 250, 0.4);
+}
+
+/* Panel: detail slide-over (absolutely positioned, not grid) */
+.property-panel-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 200;
+}
+
+.property-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 45vw);
+  background: #0f1419;
+  border-left: 1px solid #2a2f3f;
+  box-shadow: -8px 0 16px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  z-index: 201;
+}
+
+.property-panel-close {
+  align-self: flex-end;
+  background: none;
+  border: none;
+  color: #9ca3af;
+  font-size: 20px;
+  padding: 12px 16px;
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+
+.property-panel-close:hover {
+  color: #e0e0e0;
+}
+
+.property-panel-close:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.property-panel-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.property-panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.property-panel-section-computed {
+  border-left: 3px solid #60a5fa;
+  padding-left: 12px;
+}
+
+.property-panel-section-retrieved {
+  border-left: 3px solid #10b981;
+  padding-left: 12px;
+}
+
+.property-panel-section-estimated {
+  border-left: 3px solid #8b5cf6;
+  padding-left: 12px;
+}
+
+.property-panel-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: #9ca3af;
+  letter-spacing: 0.05em;
+  margin: 0;
+}
+
+.property-panel-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.property-panel-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.property-panel-label {
+  color: #9ca3af;
+  flex: 1;
+}
+
+.property-panel-value {
+  color: #e0e0e0;
+  font-weight: 500;
+  text-align: right;
+  flex: 1;
+}
+
+.property-panel-pin {
+  background: none;
+  border: none;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 4px;
+  transition: opacity 100ms ease;
+}
+
+.property-panel-pin:hover {
+  opacity: 0.8;
+}
+
+.property-panel-pin:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.property-panel-pin[aria-pressed='true'] {
+  filter: drop-shadow(0 0 3px rgba(96, 165, 250, 0.6));
+}
+
+.property-panel-message {
+  color: #9ca3af;
+  font-size: 11px;
+  font-style: italic;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 3px;
+}
+
+.property-panel-loading {
+  color: #60a5fa;
+  font-size: 12px;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+.property-panel-error {
+  color: #fca5a5;
+  font-size: 12px;
+  background: rgba(220, 38, 38, 0.1);
+  border: 1px solid #dc2626;
+  padding: 8px 12px;
+  border-radius: 3px;
+}
+
+.property-panel-attribution {
+  font-size: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #2a2f3f;
+}
+
+.property-panel-attribution a {
+  color: #60a5fa;
+  text-decoration: none;
+  transition: color 100ms ease;
+}
+
+.property-panel-attribution a:hover {
+  color: #93c5fd;
+}
+
+.property-panel-attribution a:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Settings: a rail disclosure like any other. It no longer competes with the
+   palette for height, because only one section needs to be open at a time. */
+#settings {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.setting-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setting-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+}
+
+.setting-group input[type='checkbox'] {
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+  accent-color: #60a5fa;
+}
+
+.setting-group input[type='checkbox']:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+.setting-subgroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 24px;
+  font-size: 11px;
+}
+
+.setting-subgroup label {
+  margin: 0;
+  cursor: default;
+  color: #9ca3af;
+}
+
+.setting-subgroup input[type='range'] {
+  width: 50px;
+  height: 4px;
+  accent-color: #60a5fa;
+  cursor: pointer;
+}
+
+.setting-subgroup input[type='range']:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+#autorotate-speed-value {
+  min-width: 20px;
+  text-align: right;
+  color: #60a5fa;
+  font-weight: 500;
+  font-size: 11px;
+}
+
+/* Camera preview: bottom-right corner, mirrored */
+#camera-preview {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  width: 240px;
+  height: 180px;
+  background: #0f1419;
+  border: 1px solid #2a2f3f;
+  border-radius: 4px;
+  overflow: hidden;
+  display: block;
+  z-index: 100;
+}
+
+/* Keyed off `hidden`, which is what the entry point actually toggles. The old
+   rule was `display: none` plus an `.active` class nobody ever added, so the
+   preview and the HUD stayed invisible even when hand tracking was running. */
+#camera-preview[hidden],
+#gesture-hud[hidden] {
+  display: none;
+}
+
+#camera-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+#camera-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform: scaleX(-1);
+}
+
+/* Gesture HUD: status text overlay */
+#gesture-hud {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  padding: 8px 12px;
+  background: rgba(31, 41, 55, 0.9);
+  border: 1px solid #2a2f3f;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #9ca3af;
+  display: block;
+  z-index: 101;
+  font-family: 'Monaco', 'Courier New', monospace;
+}
+
+/* Toast notifications: never steal clicks */
+#toast {
+  position: fixed;
+  bottom: 240px;
+  right: 16px;
+  max-width: 300px;
+  z-index: 102;
+  pointer-events: none;
+}
+
+.toast-item {
+  background: rgba(31, 41, 55, 0.95);
+  border: 1px solid #2a2f3f;
+  border-radius: 4px;
+  padding: 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  animation: slideIn 200ms ease;
+  pointer-events: auto;
+}
+
+.toast-item.error {
+  border-color: #dc2626;
+  color: #fca5a5;
+}
+
+.toast-item.warning {
+  border-color: #d97706;
+  color: #fdba74;
+}
+
+.toast-item.success {
+  border-color: #16a34a;
+  color: #86efac;
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+/* Responsive: single column on small screens */
+@media (max-width: 1280px) {
+  #app {
+    grid-template-columns: 1fr;
+    /* Strip, viewer, rail, actions. The viewer keeps the `1fr` and the rail is
+       capped, because a stacked layout that lets the controls grow leaves the
+       molecule as a letterbox. */
+    grid-template-rows: auto 1fr minmax(0, 40vh) auto;
+  }
+
+  #strip {
+    grid-column: 1;
+    grid-row: 1;
+    border-right: none;
+  }
+
+  #viewport {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  #rail {
+    grid-column: 1;
+    grid-row: 3;
+    border-right: none;
+    border-top: 1px solid #2a2f3f;
+  }
+
+  #rail-actions {
+    grid-column: 1;
+    grid-row: 4;
+    border-right: none;
+  }
+
+  .property-panel {
+    width: 100%;
+    bottom: auto;
+    top: 50%;
+    left: 0;
+    right: 0;
+  }
+}
+
+/* Accessibility: respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Universal focus visible for keyboard navigation */
+:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Overlay toggles and representation select */
+#settings label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+#settings input[type="checkbox"] {
+  cursor: pointer;
+  margin: 0;
+}
+
+#settings select {
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 4px 6px;
+  font-size: 12px;
+  border-radius: 3px;
+  cursor: pointer;
+  width: 100%;
+}
+
+#settings select:hover {
+  border-color: #4b5563;
+}
+
+#settings select:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+/* Library view */
+#library {
+  padding: 8px;
+}
+
+.library-panel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-input-group {
+  display: flex;
+  gap: 6px;
+}
+
+.library-name-input {
+  flex: 1;
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: 3px;
+}
+
+.library-save-button {
+  background: #3b82f6;
+  border: 1px solid #60a5fa;
+  color: #e0e0e0;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.library-save-button:hover {
+  background: #2563eb;
+}
+
+.library-save-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.library-divider {
+  border: none;
+  border-top: 1px solid #2a2f3f;
+  margin: 4px 0;
+}
+
+.library-list {
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+  padding: 4px;
+}
+
+.library-empty {
+  padding: 12px;
+  text-align: center;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.library-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.library-entry {
+  background: #0f1419;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+  padding: 6px;
+  font-size: 12px;
+}
+
+.library-entry-name {
+  font-weight: 600;
+  color: #e0e0e0;
+  margin-bottom: 2px;
+}
+
+.library-entry-meta {
+  color: #9ca3af;
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.library-entry-buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.library-button {
+  flex: 1;
+  background: #374151;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.library-button:hover {
+  background: #4b5563;
+}
+
+.library-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.library-delete-button {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: #dc2626;
+  color: #fca5a5;
+}
+
+.library-delete-button:hover {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+/* Formula search */
+#formula-search {
+  padding: 8px;
+}
+
+.formula-input-group {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.formula-input {
+  flex: 1;
+  background: #1f2937;
+  border: 1px solid #2a2f3f;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: 3px;
+}
+
+.formula-input:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+  border-color: #60a5fa;
+}
+
+.formula-button {
+  background: #3b82f6;
+  border: 1px solid #60a5fa;
+  color: #e0e0e0;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.formula-button:hover {
+  background: #2563eb;
+}
+
+.formula-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+#formula-error {
+  color: #fca5a5;
+  font-size: 12px;
+  margin-bottom: 6px;
+  min-height: 18px;
+}
+
+#formula-loading {
+  color: #60a5fa;
+  font-size: 12px;
+  margin-bottom: 6px;
+  font-style: italic;
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.formula-results {
+  max-height: 250px;
+  overflow-y: auto;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+}
+
+.formula-results-list {
+  padding: 6px;
+}
+
+.formula-results-caption {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-bottom: 6px;
+  display: block;
+}
+
+.formula-empty-state {
+  padding: 12px;
+  text-align: center;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.formula-hits-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.formula-hit {
+  background: #0f1419;
+  border: 1px solid #2a2f3f;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.formula-hit-button {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: #e0e0e0;
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+  font-size: 12px;
+}
+
+.formula-hit-button:hover {
+  background: #1f2937;
+}
+
+.formula-hit-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
+
+.formula-hit-title {
+  font-weight: 600;
+  color: #60a5fa;
+  margin-bottom: 2px;
+}
+
+.formula-hit-meta {
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+/* Metrics export button */
+.metrics-export-button {
+  background: #6366f1;
+  border: 1px solid #818cf8;
+  color: #e0e0e0;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 3px;
+  cursor: pointer;
+  width: 100%;
+  transition: background-color 100ms ease;
+}
+
+.metrics-export-button:hover {
+  background: #4f46e5;
+}
+
+.metrics-export-button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}
