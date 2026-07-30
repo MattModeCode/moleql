@@ -53,6 +53,7 @@
   <div class="big" id="gesture">—</div>
 
   <h2>Performance</h2>
+  <div class="row"><span>Delegate</span><span id="delegate">—</span></div>
   <div class="row"><span>FPS</span><span id="fps">—</span></div>
   <div class="row"><span>Inference</span><span id="inf">—</span></div>
   <div class="row"><span>End-to-end p50</span><span id="p50">—</span></div>
@@ -87,8 +88,15 @@
 </aside>
 
 <script type="module">
-import * as THREE from 'https://esm.sh/three@0.169.0';
-import { HandLandmarker, FilesetResolver } from 'https://esm.sh/@mediapipe/tasks-vision@0.10.18';
+// Vendored locally, not from a CDN. esm.sh rewrites the MediaPipe package in a
+// way that detaches its WASM loader glue from the wasm/ directory, which throws
+// "ModuleFactory not set". Local files also mean this runs offline, and match
+// the eventual Electron CSP where external hosts are blocked.
+import * as THREE from './node_modules/three/build/three.module.js';
+import {
+  HandLandmarker,
+  FilesetResolver,
+} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs';
 
 // ---------- 3D scene: a cube stands in for the molecule ----------
 const sceneCanvas = document.getElementById('scene');
@@ -259,17 +267,24 @@ const octx = overlay.getContext('2d');
 async function start() {
   $('status').textContent = 'Loading model…';
   const fileset = await FilesetResolver.forVisionTasks(
-    'https://esm.sh/@mediapipe/tasks-vision@0.10.18/wasm'
+    './node_modules/@mediapipe/tasks-vision/wasm'
   );
-  landmarker = await HandLandmarker.createFromOptions(fileset, {
-    baseOptions: {
-      modelAssetPath:
-        'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
-      delegate: 'GPU',
-    },
+  const opts = (delegate) => ({
+    baseOptions: { modelAssetPath: './models/hand_landmarker.task', delegate },
     runningMode: 'VIDEO',
     numHands: 2,
   });
+  // GPU is the fast path, but it fails on some drivers. Falling back to CPU
+  // beats failing outright — and which one ran is itself a spike finding.
+  try {
+    landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU'));
+    $('delegate').textContent = 'GPU';
+  } catch (gpuErr) {
+    console.warn('GPU delegate failed, falling back to CPU:', gpuErr);
+    landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU'));
+    $('delegate').textContent = 'CPU (GPU failed)';
+    $('delegate').className = 'warn';
+  }
   const stream = await navigator.mediaDevices.getUserMedia({
     video: { width: 640, height: 480, frameRate: { ideal: 30 } },
   });
