@@ -8,7 +8,8 @@ The cost of not solving it: the "build it and turn it around in your hands" mome
 
 ## Evidence
 
-- **Assumption — needs validation.** This PRD is written from a single stakeholder's product vision (2026-07-29). No user interviews, no observed workflow, no demand signal has been collected. Treat every user claim below as a hypothesis.
+- **Audience defined, behaviour still unobserved.** The intended users are students and visual thinkers who need to see a structure in space to understand it (stakeholder, 2026-07-30). That is a real and specific audience, not a placeholder — but no interviews have been run and no usage observed, so *how* they behave remains hypothesis. Phase 8 exists to close that gap.
+- **The project is joy-driven in method, serious in audience.** Using computer vision to manipulate molecules in 3D is the part that makes this worth building; the students who benefit are the part that makes it worth building *well*. Both are true at once, and they pull in the same direction: the gesture layer earns real engineering attention, and the chemistry has to be correct because learners cannot tell when it is not.
 - Verified market gap: Mol\* and MolView render but have no builder. Avogadro 2 builds but is a desktop research tool. PhET builds but only within fixed puzzle sets. No open tool combines free-form building + honest properties + 3D manipulation in one approachable desktop app.
 - Verified counter-evidence: gesture control of molecules is **not novel**. UCSF ChimeraX has shipped Leap Motion hand-tracking since 2020 ([docs](https://www.rbvi.ucsf.edu/chimerax/data/leap-july2020/)). Nanome ships hand-tracked VR molecular manipulation commercially. The novelty claim must rest on packaging and accessibility (webcam, no headset, no hardware), not on the interaction model.
 - Verified counter-evidence on usability: a published input-device comparison scored Leap Motion at **56.5 System Usability Scale** versus 72.4 for a regular mouse and 88.7 for a 3D mouse, with the slowest task-completion times and the highest fatigue. Gestures scored *higher* on hedonic ("fun") quality and lower on pragmatic performance ([study](https://www.researchgate.net/publication/360092881_A_usability_comparison_of_input_devices_for_precise_and_intuitive_interaction_with_3D_visualizations)).
@@ -36,7 +37,7 @@ We'll know we're right when a first-time user, given no instruction beyond the a
 | Our own 3D renderer | NGL/Mol\*/3Dmol.js are MIT/BSD, mature, and handle structures we will never stress |
 | Our own conformer generation or force fields | RDKit's ETKDG + MMFF94 is the reference implementation; reimplementation would be strictly worse |
 | Our own property calculations | RDKit computes descriptors exactly and for free |
-| Predicted melting point as a headline number | Best open models reach only **RMSE ±40 °C** on the Bradley dataset. Displaying a precise-looking melting point for a user-built molecule fabricates precision. See Scientific Honesty Contract |
+| Predicted melting point as a bare, precise-looking number | Best open models reach only **RMSE ±40 °C**. The prediction *does* ship, but only as an explicit range whose width reflects its own uncertainty — never as a clean figure that implies precision it lacks. See Scientific Honesty Contract |
 | Quantum-accurate stability energies | xTB/GFN2 has no WASM port as of 2026 and is CPU-expensive server-side. Out of scope for MVP |
 | Molecular dynamics / simulation | Different product |
 | Docking, drug design, binding affinity | Different product, different user |
@@ -66,9 +67,9 @@ All targets below are **provisional** — they are set from the technical resear
 
 ## Open Questions
 
-- [ ] **Who is the actual user?** Student, teacher, hobbyist, or the stakeholder themself? Every scope decision below shifts depending on the answer, and it has not been established. This is the single most important unresolved question.
-- [ ] Is there any demand for this beyond the stakeholder's own interest, or is this a build-for-joy project? Both are legitimate — but they imply different quality bars, different metrics, and different amounts of work. **Answering this changes the PRD.**
-- [ ] Does gesture control survive contact with a real user for more than 90 seconds before fatigue sets in? The SUS evidence says probably not for sustained work. Is a "wow for 2 minutes" feature worth the build cost?
+- [x] ~~Who is the actual user?~~ **Resolved 2026-07-30**: students and visual thinkers who need to see structure in space to understand it. Joy-driven in method, real audience in practice — so the usability test and metrics stay.
+- [x] ~~Is gesture control worth the build cost given the SUS evidence?~~ **Resolved 2026-07-30**: yes. The evidence measured gesture against mouse on *precision task completion*, which is not this product's job. Here the camera-controlled 3D manipulation is a core purpose rather than an input optimization, and the audience is people who benefit from embodied interaction with a shape. Mouse stays first-class regardless.
+- [ ] Does gesture fatigue set in before a learner finishes a session? Distinct from the resolved question above — worth measuring in Phase 8 to size sessions realistically, not to decide whether gestures ship.
 - [ ] Does RDKit.js (MinimalLib WASM) expose any 3D embedding in its current release? Research says no, but the API surface has been moving — **must be verified by spike, not assumed**, because a yes would remove the Python sidecar and roughly halve the bundle.
 - [ ] Does WKWebView support the WASM SIMD that MediaPipe relies on, at acceptable performance? Determines Tauri viability versus Electron.
 - [ ] What does "stability" mean to the user? Valence-legal? Thermodynamically favourable? Won't-explode? These are three different features with wildly different costs.
@@ -81,9 +82,11 @@ All targets below are **provisional** — they are set from the technical resear
 
 ## Users & Context
 
-**Primary User** — *provisional, unvalidated*
+**Primary User** — *defined by the stakeholder 2026-07-30; behaviour still unobserved*
 
-- **Who**: A chemistry learner or educator (late secondary through undergraduate) who understands molecular formulas on paper but has weak intuition for 3D structure. Owns a laptop with a webcam. Does not own a VR headset and will not buy one.
+**Students, and anyone who needs to see a thing in space to understand it.** The second half of that is the real definition. The target is not "people studying chemistry" but people whose understanding is visual — who can read the formula and still not have the shape, and for whom a diagram is a description rather than an explanation.
+
+- **Who**: A student, or any visual thinker meeting molecular structure. Late secondary through undergraduate is the centre of mass, but the defining trait is *needing to see it*, not a level of study. Owns a laptop with a webcam. Does not own a VR headset and will not buy one.
 - **Current behaviour**: Looks at static textbook diagrams and 2D structural formulas. May have tried PhET simulations. Has probably bounced off PyMOL or never heard of it.
 - **Trigger**: Encountering a molecule whose 3D shape matters — VSEPR geometry, chirality, why water is bent, why benzene is flat — and finding that the flat diagram does not explain it.
 - **Success state**: Has built the molecule themselves, turned it over in 3D, and can now picture it without the app.
@@ -111,9 +114,13 @@ This is a product constraint, not a nice-to-have. The property panel is split in
 |---|---|---|
 | **Computed** | Molecular weight, molecular formula, LogP (Crippen), TPSA, H-bond donors/acceptors, rotatable bonds, formal charge, aromatic ring count | None needed — these are exact calculations from the structure |
 | **Retrieved** | IUPAC name, common synonyms, PubChem CID, experimentally measured properties where PubChem has them | Source attribution + link |
-| **Estimated** | Anything model-predicted, if included at all | Mandatory error bound displayed inline (e.g. "≈ 84 °C, ±40 °C"), visually de-emphasized |
+| **Estimated** | Model-predicted values, melting point included | **Displayed as a range, never a point.** Width scales with the model's own confidence, and low-confidence predictions widen until they visibly stop being useful — which is itself the honest signal |
 
-If a value cannot be placed honestly in one of these three sections, it does not ship. The user asked for "all other stats that you could possibly think of that can be predicted" — the honest answer is that the *computed* list is long and free, and the *predicted* list is short and unreliable, and the product is better for saying so.
+If a value cannot be placed honestly in one of these three sections, it does not ship. The *computed* list is long and free; the *predicted* list is short and uncertain. Both ship, labelled for what they are.
+
+**Uncertainty is the display, not a footnote.** Melting point renders as "roughly 80–130 °C" rather than "84 °C ±40 °C" — the range *is* the value. A wide band communicates "we don't really know" at a glance, to a student who will never read a footnote about RMSE. Where the model is confident the band is narrow and the reading is useful; where it is not, the band is wide and the reading honestly says so. Under no circumstances does a single clean number appear for a predicted property, because that is the one presentation that actively misleads.
+
+This applies to any future predicted property, not just melting point — the rule is the presentation, not the specific stat.
 
 **Stability**, for MVP, means exactly one thing: **valence-legal**. RDKit's `SanitizeMol()` / `DetectChemistryProblems()` returns a real pass/fail with a human-readable reason ("Explicit valence for atom # 1 N, 4, is greater than permitted"). That is honest, cheap, instant, and genuinely useful — it tells the user their structure is impossible and why. Thermodynamic stability is explicitly deferred.
 
@@ -141,7 +148,13 @@ Once a gesture engages it holds until its own release condition is met, rather t
 
 **Per-gesture tuning is per-gesture risk.** Each of the four carries its own threshold set — pinch distance, swipe velocity floor, rotation dead-zone, zoom sensitivity — and each needs validating against both intentional-motion and idle-hands video fixtures. The false-positive metric in the metrics table applies to the vocabulary as a whole, not per gesture.
 
-**Recommended sequencing, not a scope reduction.** All four ship. Build them in reliability order — zoom first (unambiguous, two-handed), then pinch-drag (explicit pose), then swipe (velocity-gated), then palm rotate (hardest clutch) — so the tuning approach is proven on the easy cases before meeting the one where idle and intent look identical. If Phase 0's spike shows palm rotate cannot be made reliable, that is a finding to act on, not a reason to hold the other three.
+**Build order: pinch-drag → zoom → palm rotate → swipe spin.** All four ship; this is sequencing, not scope.
+
+The order is product-led rather than difficulty-led, and deliberately so. Pinch-drag is the gesture that carries the product's whole promise — *reach out and grab the molecule* — so it is built first and gets the most tuning attention. Zoom follows as the least ambiguous (two hands are unmistakable) and validates the arbitration layer against a real second gesture. Palm rotate comes third despite having the hardest clutch, because precise rotation is the feature that actually serves the geometry-intuition goal. Swipe spin is last: it is the most dispensable, and the most tolerant of imprecision, since a fast spin that overshoots is still a fast spin.
+
+The tradeoff accepted here is that the hardest clutch problem (palm rotate) is met third rather than last, and the easiest gesture is not first. That is the right call for a product where pinch is the signature interaction — but it means arbitration must be designed up front rather than discovered, since gesture two arrives before the tuning method is fully proven.
+
+If Phase 0's spike shows palm rotate cannot be made reliable, that is a finding to act on, not a reason to hold the other three.
 
 ### Information Display Model
 
@@ -243,7 +256,7 @@ The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (l
 | Could | Gesture onboarding / calibration flow | Likely necessary in practice; scope after gesture spike |
 | Could | Ball-and-stick / space-filling / wireframe representation toggle | Cheap — viewers already support it |
 | Won't (v1) | Protein search and rendering | Deferred by explicit stakeholder decision; also a different data path and a different performance class |
-| Won't (v1) | Predicted melting point as a primary stat | Fails the honesty contract at ±40 °C |
+| Should | Predicted melting point, displayed as an uncertainty range | Stakeholder decision, 2026-07-30. Ships in the estimated tier as a band whose width reflects model confidence, never as a point value |
 | Won't (v1) | Any cloud service, account, or sync | Local-first desktop app |
 
 ### MVP Scope
@@ -387,7 +400,7 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 
 **Phase 7: Gesture layer**
 - **Goal**: The full four-gesture vocabulary, arbitrated so it does not fight itself.
-- **Scope**: Two-hand zoom, pinch-drag translate, palm rotate, speed-proportional swipe spin. Strict single-active-gesture arbitration with the documented priority order and neutral-state transitions. Per-gesture clutch, with explicit engage for palm rotate. EMA smoothing. Latency instrumentation. Test fixtures covering each gesture plus idle-hands recordings for false positives. Camera-denied path verified. Build in reliability order: zoom, pinch, swipe, palm rotate.
+- **Scope**: Two-hand zoom, pinch-drag translate, palm rotate, speed-proportional swipe spin. Strict single-active-gesture arbitration with the documented priority order and neutral-state transitions — **designed up front**, since build order puts a second gesture in play before tuning is proven. Per-gesture clutch, with explicit engage for palm rotate. EMA smoothing. Latency instrumentation. Test fixtures covering each gesture plus idle-hands recordings for false positives. Camera-denied path verified. Build order: pinch-drag, zoom, palm rotate, swipe spin.
 - **Success signal**: ≥ 90% precision per gesture; ≤ 1 false positive per 60 s idle **across the whole vocabulary**; p95 latency < 80 ms; and no gesture fires while another is engaged.
 
 **Phase 8: Usability test**
@@ -458,8 +471,10 @@ Phases 0 and 1 are the two independent unknowns and must run concurrently and *f
 | Gesture recognition | Hand-written from landmark geometry | MediaPipe GestureRecognizer, custom-trained model | The built-in recognizer ships only 7 static poses (thumbs up/down, peace, point, fist, wave, ILY) — none of the ones wanted. Model Maker training is premature before the spike |
 | Gesture count in MVP | **Four — full vocabulary** | One tuned gesture | Stakeholder override, 2026-07-30. The analysis that argued for one still stands (each gesture multiplies false-positive surface and tuning cost), but gestures are the reason the project exists and shipping a single one would not test the actual product. Mitigated by strict arbitration, build-in-reliability-order sequencing, and a vocabulary-wide false-positive budget rather than a per-gesture one |
 | "Stability" definition | Valence-legal, via `SanitizeMol()` | Thermodynamic, xTB/GFN2 energy | The only definition that is cheap, honest, instant, and pedagogically useful. No WASM xTB exists |
-| Melting point | Excluded from v1 | Show with error bars, show bare | ±40 °C RMSE fails the honesty contract as a headline stat |
-| Mouse input status | First-class, complete | Gesture-primary with mouse fallback | Published SUS evidence puts gesture at 56.5 vs mouse 72.4. Designing gesture-primary contradicts the evidence |
+| Melting point | **Ships as an uncertainty range** | Excluded entirely; shown as a bare number | Stakeholder decision, 2026-07-30, reversing the earlier cut. A range whose width scales with model confidence is honest and useful; a clean point value at ±40 °C RMSE is neither. The range *is* the value, not a caveat attached to one |
+| Predicted-property presentation | Range display, width from model confidence | Point value plus error bar in a footnote | A student reads the number and not the footnote. Encoding uncertainty in the visual makes it unmissable |
+| Mouse input status | First-class, complete | Gesture-primary with mouse fallback | Published SUS evidence puts gesture at 56.5 vs mouse 72.4. Gestures are a core purpose here rather than an input optimization, but accessibility and precision work both need the mouse |
+| Gesture build order | Pinch, zoom, palm rotate, swipe | Difficulty order (zoom, pinch, swipe, palm rotate) | Stakeholder decision, 2026-07-30. Product-led: pinch carries the product's promise, swipe is most dispensable and most tolerant of imprecision. Cost is that arbitration must be designed up front rather than discovered |
 | Proteins | Phase 12, behind a gate | MVP inclusion | Stakeholder deferred them; they are also a different data path and performance class |
 | Builder UI | Custom-built | Ketcher, JSME, Kekule.js | All are 2D and none has a periodic-table palette. This is the one place custom code is genuinely warranted |
 | Formula → structures | Retrieve known compounds from PubChem, ranked and capped | Exhaustive enumeration via MAYGEN, MOLGEN, SURGE | C₂₀H₄₂ has ~600,000 constitutional isomers. MAYGEN is MIT but unmaintained and drags in a JVM; SURGE is dead; MOLGEN is non-redistributable. Retrieval is honest, fast, and covers real learner input |
@@ -494,5 +509,5 @@ One research claim is recorded as **disputed rather than accepted**: that RDKit 
 ---
 
 *Generated: 2026-07-29*
-*Last updated: 2026-07-29 — added formula input, isomer classification, and VSEPR/bond-angle overlays (Phases 10–11); proteins moved to Phase 12*
-*Status: DRAFT — core user hypothesis unvalidated; Phases 0–2 exist to resolve the technical unknowns before product code is written*
+*Last updated: 2026-07-30 — canvas review closed. Lazy generation, three-tier information display, full four-gesture vocabulary with arbitration, primary user defined, melting point reinstated as an uncertainty range*
+*Status: REVIEWED — audience defined, scope settled. Phases 0–2 remain the gate: the gesture feel and the RDKit.js 3D question decide the architecture, and neither is answered yet.*
