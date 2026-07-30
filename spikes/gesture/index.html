@@ -133,13 +133,25 @@ new ResizeObserver(resize).observe(sceneCanvas.parentElement);
 resize();
 
 // ---------- landmark helpers ----------
-const L = { WRIST: 0, THUMB: 4, INDEX: 8, MIDDLE: 12, RING: 16, PINKY: 20, MIDDLE_MCP: 9 };
+const L = {
+  WRIST: 0, THUMB: 4, INDEX: 8, MIDDLE: 12, RING: 16, PINKY: 20,
+  INDEX_MCP: 5, MIDDLE_MCP: 9, RING_MCP: 13, PINKY_MCP: 17,
+};
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0));
 // Hand span normalizes thresholds so they hold at any distance from the camera.
 const handSpan = (lm) => dist(lm[L.WRIST], lm[L.MIDDLE_MCP]) || 1e-6;
-const centroid = (lm) => ({
-  x: lm.reduce((s, p) => s + p.x, 0) / lm.length,
-  y: lm.reduce((s, p) => s + p.y, 0) / lm.length,
+
+// Anchor drags to the PALM, not to all 21 landmarks.
+//
+// A whole-hand centroid includes the fingertips, so uncurling your fingers
+// drags the centroid toward them even when your hand has not moved an inch --
+// which is exactly the drift felt when releasing a fist or ending a zoom.
+// The wrist and the four knuckles do not move when fingers open, so a palm
+// anchor is invariant to the one motion that was polluting the signal.
+const PALM_PTS = [L.WRIST, L.INDEX_MCP, L.MIDDLE_MCP, L.RING_MCP, L.PINKY_MCP];
+const palmCenter = (lm) => ({
+  x: PALM_PTS.reduce((s, i) => s + lm[i].x, 0) / PALM_PTS.length,
+  y: PALM_PTS.reduce((s, i) => s + lm[i].y, 0) / PALM_PTS.length,
 });
 
 // How far each fingertip reaches from the wrist, in hand-spans. Curled fingers
@@ -171,6 +183,15 @@ const isPinching = (lm) => pinchGap(lm) < PINCH_GAP && !isFist(lm);
 // catches tremor. A pose is binary: you are making it or you are not. Pinch
 // never misfired in either test run for exactly this reason.
 const POSE_FRAMES = 3;  // consecutive frames holding a pose before it engages
+const MAX_STEP = 0.045; // per-frame anchor travel above this is an artifact
+
+// A real hand cannot cross 4.5% of the frame in one 9ms tick. Anything that
+// large is a tracking glitch or a pose transition, so drop it rather than
+// letting it jolt the scene. Last line of defence behind the palm anchor.
+const step = (now, prev) => {
+  const dx = now.x - prev.x, dy = now.y - prev.y;
+  return Math.hypot(dx, dy) > MAX_STEP ? { dx: 0, dy: 0 } : { dx, dy };
+};
 const state = {
   active: null,
   counts: { pinch: 0, zoom: 0, fist: 0 },
@@ -178,9 +199,18 @@ const state = {
   poseStreak: 0, poseCandidate: null, lastT: null,
 };
 
-// Debounce: a pose must persist a few frames before engaging. Kills the
-// single-frame landmark glitches that produced the stray zoom and palm fires.
+// Asymmetric debounce: slow to engage, instant to release.
+//
+// Engaging needs a few consecutive frames, which kills the single-frame
+// landmark glitches behind the old stray fires. Releasing must NOT wait --
+// every frame spent waiting is a frame the gesture keeps driving the scene
+// while the hand is already opening. Slow-in, fast-out.
 function debounced(pose) {
+  if (pose === null) {
+    state.poseCandidate = null;
+    state.poseStreak = 0;
+    return null;
+  }
   if (pose === state.poseCandidate) state.poseStreak++;
   else { state.poseCandidate = pose; state.poseStreak = 1; }
   return state.poseStreak >= POSE_FRAMES ? pose : null;
@@ -222,22 +252,25 @@ function classify(hands) {
 
   // --- zoom: two closed fists, distance between them drives the dolly ---
   if (settled === 'zoom') {
-    const d = dist(centroid(hands[0]), centroid(hands[1]));
+    const d = dist(palmCenter(hands[0]), palmCenter(hands[1]));
     if (state.prevZoomDist != null) {
-      camera.position.z = THREE.MathUtils.clamp(
-        camera.position.z - (d - state.prevZoomDist) * 14, 2, 14);
+      const delta = d - state.prevZoomDist;
+      if (Math.abs(delta) <= MAX_STEP) {
+        camera.position.z = THREE.MathUtils.clamp(camera.position.z - delta * 14, 2, 14);
+      }
     }
     state.prevZoomDist = d;
     return 'zoom';
   }
 
-  const c = centroid(actor);
+  const c = palmCenter(actor);
 
   // --- pinch-drag: translate ---
   if (settled === 'pinch') {
     if (state.prevPinchC) {
-      cube.position.x += (c.x - state.prevPinchC.x) * -9; // preview is mirrored
-      cube.position.y += (c.y - state.prevPinchC.y) * -9;
+      const { dx, dy } = step(c, state.prevPinchC);
+      cube.position.x += dx * -9; // preview is mirrored
+      cube.position.y += dy * -9;
     }
     state.prevPinchC = c;
     return 'pinch';
@@ -251,8 +284,9 @@ function classify(hands) {
   // Rotation follows hand travel, like a mouse orbit drag.
   if (settled === 'fist') {
     if (state.prevFistC) {
-      cube.rotation.y += (c.x - state.prevFistC.x) * -7;
-      cube.rotation.x += (c.y - state.prevFistC.y) * -7;
+      const { dx, dy } = step(c, state.prevFistC);
+      cube.rotation.y += dx * -7;
+      cube.rotation.x += dy * -7;
     }
     state.prevFistC = c;
     return 'fist';
