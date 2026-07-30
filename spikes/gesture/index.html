@@ -70,6 +70,8 @@
   <div class="row"><span>Test state</span><span id="idle-state">not run</span></div>
   <div class="row"><span>Elapsed</span><span id="idle-time">—</span></div>
   <div class="row"><span>False fires</span><span id="idle-fp">—</span></div>
+  <div class="row"><span>Which gesture</span><span id="idle-detail">—</span></div>
+  <div class="row"><span>Time active</span><span id="idle-dwell">—</span></div>
   <div class="row"><span>Budget (&le;1/60s)</span><span id="idle-verdict">—</span></div>
 
   <h2>Signals</h2>
@@ -81,7 +83,8 @@
   <div class="hint">
     <p><b>Pinch-drag:</b> thumb to index+middle, then move — cube translates.</p>
     <p><b>Zoom:</b> both hands, move apart/together.</p>
-    <p><b>Palm rotate:</b> open palm, hold still <code>350ms</code> to engage, then tilt.</p>
+    <p><b>Palm rotate:</b> open palm, <b>tilt deliberately</b> — engages on sustained
+       rotation, not on holding still. Stop moving to release.</p>
     <p><b>Swipe:</b> fingers extended, flick sideways fast.</p>
     <p>Idle test: hands visible and resting, <b>not</b> gesturing.</p>
   </div>
@@ -164,13 +167,16 @@ const ema = (prev, next) => (prev == null ? next : prev + ALPHA * (next - prev))
 // ---------- gesture state machine with strict arbitration ----------
 // Priority: zoom > pinch > swipe > palm-rotate. An engaged gesture holds until
 // its OWN release condition; switching passes through neutral.
-const PALM_DWELL_MS = 350;  // explicit engage — an idle open hand looks identical
-const SWIPE_SPEED = 1.6;    // hand-spans per second
+const SWIPE_SPEED = 1.6;          // hand-spans per second
+const PALM_ENGAGE_DELTA = 0.030;  // sustained rotation rate that means "I meant that"
+const PALM_RELEASE_DELTA = 0.012; // hysteresis: release well below engage
+const PALM_ENGAGE_FRAMES = 4;     // consecutive frames, so jitter cannot trip it
+const PALM_DEADZONE = 0.006;      // below this, movement is tremor not intent
 const state = {
   active: null,
   counts: { pinch: 0, zoom: 0, palm: 0, swipe: 0 },
   prevPinchC: null, prevZoomDist: null, prevNormal: null,
-  prevCx: null, cxVel: null, palmStillSince: null, lastT: null,
+  prevCx: null, cxVel: null, palmVel: null, palmFrames: 0, lastT: null,
 };
 
 function classify(hands, dt) {
@@ -190,7 +196,7 @@ function classify(hands, dt) {
   if (state.active === 'zoom') state.active = null; // released: second hand gone
 
   if (!hands.length) {
-    state.active = null; state.palmStillSince = null; state.prevCx = null;
+    state.active = null; state.palmFrames = 0; state.palmVel = null; state.prevCx = null;
     return null;
   }
 
@@ -206,7 +212,7 @@ function classify(hands, dt) {
       cube.position.y += (c.y - state.prevPinchC.y) * -9;
     }
     state.prevPinchC = c;
-    state.palmStillSince = null;
+    state.palmFrames = 0;
     return 'pinch';
   }
   state.prevPinchC = null;
@@ -219,29 +225,42 @@ function classify(hands, dt) {
   if (state.active !== 'palm' && fingersExtended(lm) && Math.abs(state.cxVel) > SWIPE_SPEED) {
     if (state.active !== 'swipe') { state.active = 'swipe'; state.counts.swipe++; }
     spinVelocity = THREE.MathUtils.clamp(-state.cxVel * 0.055, -0.5, 0.5); // proportional to speed
-    state.palmStillSince = null;
+    state.palmFrames = 0;
     return 'swipe';
   }
   if (state.active === 'swipe' && Math.abs(state.cxVel) < SWIPE_SPEED * 0.4) state.active = null;
   if (state.active === 'swipe') return 'swipe';
 
   // --- palm rotate: the fallback, and the hard clutch ---
+  //
+  // v1 engaged on STILLNESS after a dwell, which was exactly backwards: an idle
+  // hand is still, so the clutch fired whenever the user was doing nothing.
+  // Measured 41% of idle frames active. Motion is the intent signal here, not
+  // rest — so engage on sustained deliberate rotation instead, and require a
+  // few consecutive frames so landmark jitter cannot trip it.
   const n = palmNormal(lm);
-  const still = state.prevNormal
-    ? Math.abs(n.x - state.prevNormal.x) + Math.abs(n.y - state.prevNormal.y) < 0.045
-    : false;
-  if (still) state.palmStillSince ??= performance.now();
-  else if (state.active !== 'palm') state.palmStillSince = null;
+  if (state.prevNormal) {
+    const delta = Math.abs(n.x - state.prevNormal.x) + Math.abs(n.y - state.prevNormal.y);
+    state.palmVel = ema(state.palmVel, delta);
 
-  const engaged = state.palmStillSince && performance.now() - state.palmStillSince > PALM_DWELL_MS;
-  if (engaged || state.active === 'palm') {
-    if (state.active !== 'palm') { state.active = 'palm'; state.counts.palm++; }
-    if (state.prevNormal) {
-      cube.rotation.y += (n.x - state.prevNormal.x) * 3.4;
-      cube.rotation.x += (n.y - state.prevNormal.y) * 3.4;
+    if (state.palmVel > PALM_ENGAGE_DELTA) {
+      state.palmFrames = (state.palmFrames ?? 0) + 1;
+    } else if (state.palmVel < PALM_RELEASE_DELTA) {
+      state.palmFrames = 0;
+      if (state.active === 'palm') state.active = null; // hand went quiet: release
     }
-    state.prevNormal = n;
-    return 'palm';
+
+    const engaged = (state.palmFrames ?? 0) >= PALM_ENGAGE_FRAMES;
+    if (engaged || state.active === 'palm') {
+      if (state.active !== 'palm') { state.active = 'palm'; state.counts.palm++; }
+      // Dead-zone: below this, movement is tremor rather than intent.
+      if (delta > PALM_DEADZONE) {
+        cube.rotation.y += (n.x - state.prevNormal.x) * 3.4;
+        cube.rotation.x += (n.y - state.prevNormal.y) * 3.4;
+      }
+      state.prevNormal = n;
+      return 'palm';
+    }
   }
   state.prevNormal = n;
   return null;
@@ -255,7 +274,10 @@ const pct = (arr, p) => {
   return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
 };
 let frames = 0, fpsT = performance.now(), fps = 0;
-const idleTest = { running: false, start: 0, fp: 0 };
+const idleTest = {
+  running: false, start: 0, fp: 0,
+  prev: null, byGesture: {}, frames: 0, activeFrames: 0,
+};
 const $ = (id) => document.getElementById(id);
 
 // ---------- main loop ----------
@@ -317,10 +339,24 @@ function loop() {
   if (lat.length > 300) lat.shift();
 
   if (idleTest.running) {
-    if (g) idleTest.fp++;
+    // Count distinct ACTIVATIONS (neutral -> gesture transitions), not frames.
+    // v1 counted frames, which at 109fps inflated 2 real misfires into 2692.
+    if (g && g !== idleTest.prev) {
+      idleTest.fp++;
+      idleTest.byGesture[g] = (idleTest.byGesture[g] ?? 0) + 1;
+    }
+    if (g) idleTest.activeFrames++;
+    idleTest.prev = g;
+    idleTest.frames++;
+
     const el = (performance.now() - idleTest.start) / 1000;
     $('idle-time').textContent = el.toFixed(1) + ' s';
     $('idle-fp').textContent = idleTest.fp;
+    $('idle-detail').textContent =
+      Object.entries(idleTest.byGesture).map(([k, v]) => `${k}:${v}`).join(' ') || 'none';
+    $('idle-dwell').textContent =
+      ((idleTest.activeFrames / Math.max(idleTest.frames, 1)) * 100).toFixed(1) + '%';
+
     if (el >= 60) {
       idleTest.running = false;
       $('idle-state').textContent = 'complete';
@@ -374,7 +410,10 @@ $('reset').onclick = () => {
   camera.position.z = 5; spinVelocity = 0;
 };
 $('idle').onclick = () => {
-  Object.assign(idleTest, { running: true, start: performance.now(), fp: 0 });
+  Object.assign(idleTest, {
+    running: true, start: performance.now(), fp: 0,
+    prev: null, byGesture: {}, frames: 0, activeFrames: 0,
+  });
   $('idle-state').textContent = 'running — rest hands in frame';
   $('idle-verdict').textContent = '—';
   $('idle-verdict').className = '';
