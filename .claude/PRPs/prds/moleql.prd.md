@@ -126,35 +126,31 @@ This applies to any future predicted property, not just melting point — the ru
 
 ### Gesture Vocabulary
 
-Four gestures, specified in full. MediaPipe landmark indices below follow the standard 21-point hand model (0 = wrist, 4 = thumb tip, 8 = index tip, 12 = middle tip, 5 = index MCP, 17 = pinky MCP).
+**Validated by the Phase 0 spike, 2026-07-30.** Three gestures, all pose-gated. This section reflects what was measured, not what was originally proposed — the spike changed the vocabulary, which is what it was for.
 
 | Gesture | Hands | Detection | Maps to |
 |---|---|---|---|
-| **Zoom** | Two | Euclidean distance between the two hand centroids; frame-to-frame delta drives the change | Dolly the camera. Inward = zoom out, outward = zoom in. Rate proportional to delta, clamped |
-| **Pinch-drag** | One | Thumb tip (4) within threshold of index tip (8) and middle tip (12) — the "minimum of thumb and two fingers" from the original brief. Pinch closed = engaged; released = disengaged | Translate the molecule. Hand displacement while pinched maps to pan in the camera plane |
-| **Palm rotate** | One | Palm normal computed from the wrist (0), index MCP (5), and pinky MCP (17) triangle; track its orientation change frame to frame | Rotate the molecule, following palm orientation directly. The precise, low-speed control path |
-| **Swipe spin** | One | Lateral centroid velocity above a threshold, sustained across a short frame window, with fingers extended | Angular impulse about the vertical axis, **magnitude proportional to swipe speed**, then inertial decay. The fast, imprecise path |
+| **Pinch-drag** | One | Thumb tip (4) within 0.75 hand-spans of index tip (8) **or** middle tip (12), whichever is nearer, and not a fist | Translate. Palm displacement maps to pan in the camera plane |
+| **Zoom** | Two, **both closed into fists** | Distance between the two palm centres; frame-to-frame delta drives the dolly | Dolly the camera. Apart = in, together = out |
+| **Fist rotate** | One | All four fingers curled below 1.35 hand-spans from the wrist | Rotate. Palm travel drives yaw and pitch, like a mouse orbit drag |
 
-**Arbitration — only one gesture is active at a time.** Without this the vocabulary fights itself: a pinch-drag involves hand translation, which reads as a slow swipe; a palm rotation moves the centroid, which perturbs the two-hand distance. Priority order, highest first:
+**Everything is pose-gated. This is the central finding of the spike.** Motion-gated gestures — the original palm rotate and swipe spin — could not be made reliable at any threshold. Idle hands drift, and any threshold low enough to catch intent also catches tremor; a first idle test measured a gesture active 41% of the time hands were merely resting. Pinch, the one pose-gated gesture in the original set, never misfired once across any test run. A pose is binary in a way a velocity is not.
 
-1. **Zoom** — requires two hands, so its presence is unambiguous and it wins outright.
-2. **Pinch-drag** — an explicit, deliberate pose; while pinched, no other gesture may fire.
-3. **Swipe spin** — velocity-gated, and requires extended fingers, which excludes a pinch.
-4. **Palm rotate** — the default one-handed state, and therefore the fallback.
+**Removed and why:**
 
-Once a gesture engages it holds until its own release condition is met, rather than yielding to a higher-priority match mid-motion. Switching gestures requires passing through the neutral state. This is less "smart" than continuous re-arbitration and considerably more predictable, which matters more.
+- **Swipe spin** — cut at the stakeholder's request after producing 4 of 6 false fires in a 60-second idle test. Velocity-gating cannot distinguish a deliberate flick from ordinary hand movement.
+- **Palm rotate** — replaced by fist rotate. An open palm is indistinguishable from an idle hand, so its clutch was unsolvable: engaging on stillness fired when the user did nothing, and engaging on motion never released.
 
-**Clutch.** Every gesture needs an engaged/disengaged distinction, and each solves it differently: zoom by requiring two hands, pinch by the pinch pose itself, swipe by a velocity threshold. Palm rotate is the hard one, because an open hand is also what an idle hand looks like — it needs an explicit engage (a dwell, or a defined active zone). Unsolved, palm rotate is the gesture most likely to make the app feel possessed.
+**Arbitration is now a consequence of classification, not a priority table.** Poses are mutually exclusive, so nothing needs to referee rival signals. A fist is checked before a pinch, because closing a fist also closes the thumb-to-fingertip gap. When two hands are visible but only one is posed, the posed hand acts, so a resting hand never blocks the working one.
 
-**Per-gesture tuning is per-gesture risk.** Each of the four carries its own threshold set — pinch distance, swipe velocity floor, rotation dead-zone, zoom sensitivity — and each needs validating against both intentional-motion and idle-hands video fixtures. The false-positive metric in the metrics table applies to the vocabulary as a whole, not per gesture.
+**Four mechanisms make the gestures feel solid.** Each was added in response to a specific measured failure, and each is load-bearing:
 
-**Build order: pinch-drag → zoom → palm rotate → swipe spin.** All four ship; this is sequencing, not scope.
+1. **Palm anchoring** — drags track the wrist and four knuckles, never a whole-hand centroid. A centroid includes the fingertips, so uncurling your fingers drags it toward them and the app reads finger extension as hand travel.
+2. **Graded poses** — a pose is not binary in practice. Quality is scored 0–1, and motion stops when the pose starts degrading rather than when it formally breaks, which is what kills release drift.
+3. **Two-rate smoothing** — a fast and a slow average of pose quality. A meaningful gap between them means genuine release; noise moves both together. Single-frame comparison stutters badly at 100+ fps.
+4. **Asymmetric thresholds** — 3 frames and quality 0.35 to engage, instant release and quality 0.18 to continue. Hard to start by accident, hard to interrupt once underway.
 
-The order is product-led rather than difficulty-led, and deliberately so. Pinch-drag is the gesture that carries the product's whole promise — *reach out and grab the molecule* — so it is built first and gets the most tuning attention. Zoom follows as the least ambiguous (two hands are unmistakable) and validates the arbitration layer against a real second gesture. Palm rotate comes third despite having the hardest clutch, because precise rotation is the feature that actually serves the geometry-intuition goal. Swipe spin is last: it is the most dispensable, and the most tolerant of imprecision, since a fast spin that overshoots is still a fast spin.
-
-The tradeoff accepted here is that the hardest clutch problem (palm rotate) is met third rather than last, and the easiest gesture is not first. That is the right call for a product where pinch is the signature interaction — but it means arbitration must be designed up front rather than discovered, since gesture two arrives before the tuning method is fully proven.
-
-If Phase 0's spike shows palm rotate cannot be made reliable, that is a finding to act on, not a reason to hold the other three.
+**Measured on an M-series laptop, GPU delegate:** p95 end-to-end latency **12.7 ms** against an 80 ms budget, **109 fps**, and a 60-second idle test with hands resting in frame returning **0 false fires and 0.0% time active**.
 
 ### Idle Auto-Rotate
 
@@ -368,9 +364,9 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 
 | # | Phase | Description | Status | Parallel | Depends | PRP Plan |
 |---|-------|-------------|--------|----------|---------|----------|
-| 0 | Gesture spike | Throwaway prototype: webcam → landmarks → orbiting a cube. Answer "does this feel good?" | pending | with 1 | - | - |
-| 1 | Chemistry spike | Throwaway: Electron + Python/RDKit sidecar. SMILES in, 3D coords + descriptors + sanitization out. Verify RDKit.js 3D claim | pending | with 0 | - | - |
-| 2 | Decision gate | Review both spikes. Confirm or kill gestures; confirm sidecar vs WASM; confirm Electron vs Tauri | pending | - | 0, 1 | - |
+| 0 | Gesture spike | Throwaway prototype: webcam → landmarks → orbiting a cube. Answer "does this feel good?" | **complete** | with 1 | - | `spikes/gesture/` |
+| 1 | Chemistry spike | Throwaway: Electron + Python/RDKit sidecar. SMILES in, 3D coords + descriptors + sanitization out. Verify RDKit.js 3D claim | **complete** | with 0 | - | `spikes/chemistry/` |
+| 2 | Decision gate | Review both spikes. Confirm or kill gestures; confirm sidecar vs WASM; confirm Electron vs Tauri | **complete** | - | 0, 1 | see Decision Gate Outcome |
 | 3 | App shell + viewer | Electron shell, NGL viewer, full mouse camera control, load a preset molecule. No building, no gestures | pending | - | 2 | - |
 | 4 | Builder UI | Periodic table palette, atom placement, bonding, molecular graph model | pending | with 5 | 3 | - |
 | 5 | Chemistry integration | Productionized sidecar: geometry solve, valence validation, descriptors, PubChem lookup + cache | pending | with 4 | 3 | - |
@@ -381,6 +377,20 @@ The moment in step 4 — a thing you assembled being *named back to you* — is 
 | 10 | Geometry overlays | Bond angle display toggle; VSEPR shape naming for main-group centres with "not applicable" detection | pending | with 11 | 8 | - |
 | 11 | Formula input + isomers | Formula → async PubChem lookup, ranked and capped; isomer switcher; constitutional vs. stereo classification with R/S and E/Z | pending | with 10 | 8 | - |
 | 12 | Proteins | RCSB name search, AlphaFold fetch, Mol\* for large structures, pLDDT confidence display | pending | - | 9 | - |
+
+### Decision Gate Outcome — 2026-07-30
+
+Both spikes complete. All three gating unknowns resolved.
+
+**Gestures: confirmed, and better than the evidence predicted.** p95 latency 12.7 ms against an 80 ms budget — roughly 6× headroom — at 109 fps on the GPU delegate. The 60-second idle test returned 0 false fires and 0.0% time active, against a budget of ≤1. The clutch problem, which the PRD called the most likely cause of the app feeling broken, is solved by pose-gating. The vocabulary shrank from four gestures to three and improved by doing so.
+
+**Sidecar: confirmed necessary.** RDKit.js 2025.03.4 exposes 66 methods and none embeds a conformer or runs a force field; every z-coordinate returns 0.0. No WASM path exists for 3D geometry.
+
+**Electron over Tauri: confirmed.** Follows directly from the sidecar. Tauri's bundle advantage largely disappears once a Python runtime ships anyway, and Electron removes WKWebView variance from the WASM-dependent gesture layer.
+
+**Two PRD assumptions were wrong and are corrected above.** Conformer solves cost 0.4–5.5 ms, not the tens-to-hundreds the lazy-generation rule was written against — that rule is now a responsiveness guarantee rather than a rescue. And `EnumerateStereoisomers` exists, so the hand-rolled permutation the research recommended is unnecessary.
+
+**The one thing still unmeasured is fatigue.** Every gesture reading so far comes from short deliberate testing, not a sustained session. Whether pinch and fist hold up over the length of a real study session is a Phase 8 question.
 
 ### Phase Details
 
@@ -533,4 +543,4 @@ One research claim is recorded as **disputed rather than accepted**: that RDKit 
 
 *Generated: 2026-07-29*
 *Last updated: 2026-07-30 — canvas review closed. Lazy generation, three-tier information display, full four-gesture vocabulary with arbitration, primary user defined, melting point reinstated as an uncertainty range*
-*Status: REVIEWED — audience defined, scope settled. Phases 0–2 remain the gate: the gesture feel and the RDKit.js 3D question decide the architecture, and neither is answered yet.*
+*Status: GATE PASSED — Phases 0–2 complete. Gestures validated at 12.7 ms p95 with zero idle false fires; sidecar and Electron confirmed. Phase 3 (app shell + viewer) is next.*
