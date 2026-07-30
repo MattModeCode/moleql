@@ -42,11 +42,15 @@ export const MAX_STEP_PER_SEC = 2.6; // frame-widths/sec; anything faster is an 
  * same hand travel carries less noise and needs less damping to feel steady.
  */
 /**
- * Cut 35% from -7.5. Panning overshot: a pinch tracks precisely enough that the
- * hand expects the molecule to follow it, and at the old gain a small drag
- * threw the structure past the edge of the viewport.
+ * Down from -7.5 in two steps: -4.875, then a further 30%. Panning overshot -
+ * a pinch tracks precisely, thumb and index stay visible where a fist occludes
+ * its own fingers, so the hand expects the molecule to follow it and a small
+ * drag was throwing the structure past the edge of the viewport.
+ *
+ * This is now well below the rotate gain, which is the right ordering: the
+ * precise pose needs the least amplification to feel like direct manipulation.
  */
-export const PAN_GAIN = -4.875;
+export const PAN_GAIN = -3.4;
 /**
  * Nudged up from -8.5. Small on purpose: a fist occludes its own fingers, so
  * rotation carries more tracking noise than a pinch does, and a gain amplifies
