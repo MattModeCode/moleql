@@ -145,6 +145,44 @@ function attachSmokeCheck(window: BrowserWindow): void {
         );
         await settleFor(3500);
       }
+      // MOLEQL_SMOKE=rotate spins the molecule half a turn and captures it
+      // mid-rotation. Auto-rotate is a pure spin about the camera's pivot, so a
+      // molecule that is properly centred stays put and one that is not swings
+      // across the viewport — which is the difference a still screenshot of a
+      // stationary scene cannot show.
+      if (process.env.MOLEQL_SMOKE === 'rotate' || process.env.MOLEQL_SMOKE === 'panrotate') {
+        // panrotate drags the molecule off the pivot first. That is the case
+        // that was broken: rotation orbits the viewport centre, so a panned
+        // molecule swings along an arc instead of turning in place.
+        if (process.env.MOLEQL_SMOKE === 'panrotate') {
+          const canvas = { x: 1400, y: 620 };
+          const drag = (type: string, x: number, y: number) =>
+            window.webContents.sendInputEvent({
+              type: type as 'mouseDown' | 'mouseMove' | 'mouseUp',
+              x,
+              y,
+              button: 'right',
+              clickCount: 1,
+            });
+          drag('mouseDown', canvas.x, canvas.y);
+          for (let step = 1; step <= 10; step += 1) {
+            drag('mouseMove', canvas.x - step * 18, canvas.y - step * 8);
+          }
+          drag('mouseUp', canvas.x - 180, canvas.y - 80);
+          await settleFor(600);
+        }
+        await window.webContents.executeJavaScript(
+          `(() => {
+             const speed = document.getElementById('autorotate-speed');
+             speed.value = '60';
+             speed.dispatchEvent(new Event('input'));
+             const box = document.getElementById('autorotate-enabled');
+             if (!box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); }
+           })(), true`,
+        );
+        // Five of these seconds are the idle delay before the turntable starts.
+        await settleFor(8000);
+      }
       await finish();
     })();
   });

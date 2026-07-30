@@ -1,5 +1,5 @@
 import * as NGL from 'ngl';
-import { Box3, Vector3 } from 'three';
+import { Box3, Quaternion, Vector3 } from 'three';
 import { ClickArbiter } from './click-arbiter';
 import { needsRefit } from './framing';
 import {
@@ -25,6 +25,13 @@ const LABEL_SIZE = 2.8;
  * builder should treat it as one.
  */
 const DRAG_THRESHOLD_PX = 5;
+
+/**
+ * Below this squared distance the structure is treated as sitting on the pivot,
+ * so a rotation needs no correction. Square Ångström, and far tighter than any
+ * offset a pan could leave behind.
+ */
+const OFFSET_EPSILON = 1e-10;
 
 /**
  * Slack added to the structure's bounding box before framing it, in Ångström.
@@ -103,6 +110,8 @@ export class MoleculeViewer {
    * structure that outgrew its framing from one that merely changed.
    */
   private framedRadius: number | null = null;
+  /** Centre of the loaded structure, in its own coordinates. */
+  private structureCentre: Vector3 | null = null;
   private representation: Representation = DEFAULT_REPRESENTATION;
   /** Holds single atom clicks long enough to tell them from double clicks. */
   private readonly clicks: ClickArbiter;
@@ -350,7 +359,8 @@ export class MoleculeViewer {
     if (!box || box.isEmpty()) return;
 
     const padded = box.clone().expandByScalar(FRAME_PADDING_ANGSTROM[this.representation]);
-    this.stage.viewerControls.center(padded.getCenter(new Vector3()));
+    this.structureCentre = padded.getCenter(new Vector3());
+    this.stage.viewerControls.center(this.structureCentre.clone());
 
     const radius = padded.getSize(new Vector3()).length() / 2;
     if (needsRefit(this.framedRadius, radius)) {
@@ -390,8 +400,55 @@ export class MoleculeViewer {
     // `trackballControls.rotate` composes both axes into one quaternion and
     // applies it once via `applyMatrix`, which re-derives the matrix as it
     // goes. One call, no stale read, no roll.
+    // Its two arguments do not share a sign convention: yaw is derived as
+    // `rotateSpeed * -x * 0.01` and pitch as `rotateSpeed * y * 0.01`, so only
+    // x is negated to turn a drag delta into the angle it should produce.
     const perRadian = 100 / this.stage.trackballControls.rotateSpeed;
-    this.stage.trackballControls.rotate(-dxRadians * perRadian, -dyRadians * perRadian);
+    this.aboutTheMolecule(() =>
+      this.stage.trackballControls.rotate(-dxRadians * perRadian, dyRadians * perRadian),
+    );
+  }
+
+  /**
+   * Runs a rotation so that it turns the molecule in place, wherever the
+   * molecule happens to be on screen.
+   *
+   * NGL's pivot is the scene origin, which the camera looks straight down — so
+   * the pivot is always the centre of the viewport, not the centre of the
+   * structure. `center()` lines the two up at load, and panning immediately
+   * separates them again, because a pan moves the structure rather than the
+   * camera. From then on every rotation swings the molecule along an arc
+   * instead of turning it: the mouse trackball, a fist-drag and the idle
+   * turntable all inherit this, since all three rotate the same group.
+   *
+   * The correction is to rotate as normal, then translate by however far the
+   * structure's centre was carried, which leaves it exactly where it was. When
+   * the view has not been panned the offset is zero and this costs nothing.
+   */
+  private aboutTheMolecule(rotate: () => void): void {
+    const groups = this.stage.viewer as unknown as {
+      rotationGroup?: { quaternion: Quaternion };
+      translationGroup?: { position: Vector3 };
+    };
+    const rotation = groups.rotationGroup;
+    const translation = groups.translationGroup;
+    const centre = this.structureCentre;
+    if (!rotation || !translation || !centre) {
+      rotate();
+      return;
+    }
+
+    // Where the structure sits relative to the pivot. Zero until something pans.
+    const offset = translation.position.clone().add(centre);
+    if (offset.lengthSq() < OFFSET_EPSILON) {
+      rotate();
+      return;
+    }
+
+    const before = rotation.quaternion.clone();
+    rotate();
+    const carried = rotation.quaternion.clone().invert().multiply(before);
+    this.stage.viewerControls.translate(offset.clone().applyQuaternion(carried).sub(offset));
   }
 
   /**
@@ -410,8 +467,13 @@ export class MoleculeViewer {
     // `trackballControls.pan` folds in the inverse scene rotation and the
     // camera basis before translating, and derives the pixels-to-world scale
     // for both projections itself.
+    // X is negated and Y is not. NGL's camera sits on -Z looking back at the
+    // origin, so its world rotation is already a half turn about Y — which
+    // cancels the half turn `_getCameraRotation` multiplies in, leaving the
+    // trackball's transform an identity. Its x therefore runs screen-left, the
+    // opposite of a drag delta, while its y already matches.
     this.stage.trackballControls.pan(
-      dxFraction * this.stage.viewer.width,
+      -dxFraction * this.stage.viewer.width,
       dyFraction * this.stage.viewer.height,
     );
   }
@@ -433,7 +495,7 @@ export class MoleculeViewer {
    * is detected from DOM events on the canvas instead.
    */
   spinYaw(radians: number): void {
-    this.stage.viewerControls.spin(new Vector3(0, 1, 0), radians);
+    this.aboutTheMolecule(() => this.stage.viewerControls.spin(new Vector3(0, 1, 0), radians));
   }
 
   /**

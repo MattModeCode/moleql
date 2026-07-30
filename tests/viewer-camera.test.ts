@@ -22,6 +22,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Box3, Quaternion, Vector3 } from 'three';
 
 const controls = {
   spin: vi.fn(),
@@ -40,6 +41,16 @@ const trackball = {
   rotateSpeed: 2,
 };
 
+/**
+ * The two scene graph nodes the pivot correction reads. `translationGroup`
+ * lives inside `rotationGroup`, so its position is the structure's offset from
+ * the point everything rotates about.
+ */
+const scene = {
+  rotationGroup: { quaternion: new Quaternion() },
+  translationGroup: { position: new Vector3() },
+};
+
 vi.mock('ngl', () => {
   class Stage {
     parameters = { rotateSpeed: 2 };
@@ -53,13 +64,21 @@ vi.mock('ngl', () => {
       height: 600,
       camera: { top: 1, bottom: -1, zoom: 1 },
       renderer: { domElement: document.createElement('canvas') },
+      rotationGroup: scene.rotationGroup,
+      translationGroup: scene.translationGroup,
     };
     autoView = vi.fn();
     handleResize = vi.fn();
     getZoomForBox = vi.fn(() => -30);
     removeComponent = vi.fn();
     addComponentFromObject = vi.fn(() => null);
-    loadFile = vi.fn();
+    // A structure whose centre is the origin, so a non-zero
+    // `translationGroup.position` is exactly the offset left by a pan.
+    loadFile = vi.fn(async () => ({
+      addRepresentation: vi.fn(),
+      removeAllRepresentations: vi.fn(),
+      getBox: () => new Box3(new Vector3(-1, -1, -1), new Vector3(1, 1, 1)),
+    }));
     dispose = vi.fn();
   }
   class Shape {
@@ -153,10 +172,71 @@ describe('MoleculeViewer camera commands', () => {
       expect(controls.center).not.toHaveBeenCalled();
     });
 
-    it('converts viewport fractions to pixels', () => {
+    it('converts viewport fractions to pixels, negating x but not y', () => {
+      // The trackball's two arguments do not share a sign convention. NGL's
+      // camera sits on -Z looking back at the origin, so its world rotation is
+      // already a half turn about Y, which cancels the half turn
+      // `_getCameraRotation` multiplies in. Its x therefore runs screen-left
+      // while its y already matches — and getting this wrong inverts a drag on
+      // one axis only, which is exactly how it was found.
       viewer.pan(0.1, 0.2);
 
-      expect(trackball.pan).toHaveBeenCalledWith(0.1 * 800, 0.2 * 600);
+      expect(trackball.pan).toHaveBeenCalledWith(-0.1 * 800, 0.2 * 600);
+    });
+  });
+
+  describe('rotating a view that has been panned', () => {
+    /** A quarter turn about Y, standing in for whatever the trackball applied. */
+    const applied = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 0.5);
+
+    beforeEach(async () => {
+      scene.rotationGroup.quaternion.identity();
+      scene.translationGroup.position.set(0, 0, 0);
+      await viewer.loadMolBlock('mock');
+      controls.translate.mockClear();
+      trackball.rotate.mockImplementation(() => {
+        scene.rotationGroup.quaternion.premultiply(applied);
+      });
+    });
+
+    it('does not correct anything while the structure sits on the pivot', () => {
+      viewer.orbit(0.05, 0);
+
+      expect(controls.translate).not.toHaveBeenCalled();
+    });
+
+    it('holds the structure still when it has been panned off the pivot', () => {
+      // NGL's pivot is the viewport centre, not the molecule. Panning separates
+      // the two, and every rotation then swings the molecule along an arc —
+      // which is what a user sees as "it does not rotate on its own axis", for
+      // the mouse, a fist-drag and the idle turntable alike.
+      const panned = new Vector3(3, 1, 0);
+      scene.translationGroup.position.copy(panned);
+      const before = scene.rotationGroup.quaternion.clone();
+      const worldBefore = panned.clone().applyQuaternion(before);
+
+      viewer.orbit(0.05, 0);
+
+      expect(controls.translate).toHaveBeenCalledTimes(1);
+      const correction = controls.translate.mock.calls[0]?.[0] as Vector3;
+      const worldAfter = panned
+        .clone()
+        .add(correction)
+        .applyQuaternion(scene.rotationGroup.quaternion);
+
+      // The molecule ends the frame exactly where it started it: turned, but
+      // not carried anywhere.
+      expect(worldAfter.x).toBeCloseTo(worldBefore.x, 6);
+      expect(worldAfter.y).toBeCloseTo(worldBefore.y, 6);
+      expect(worldAfter.z).toBeCloseTo(worldBefore.z, 6);
+    });
+
+    it('applies the same correction to the idle turntable', () => {
+      scene.translationGroup.position.set(3, 0, 0);
+
+      viewer.spinYaw(0.1);
+
+      expect(controls.translate).toHaveBeenCalledTimes(1);
     });
   });
 

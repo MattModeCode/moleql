@@ -180,6 +180,23 @@ and the camera basis, and derives the pixels-to-world scale for both
 projections. `tests/viewer-camera.test.ts` pins the choice of call for each
 movement. `spinYaw` may keep using `spin` because it is one call per frame.
 
+**The trackball's two arguments do not share a sign convention.** NGL's camera
+sits on -Z looking back at the origin, so its world rotation is already a half
+turn about Y — which cancels the half turn `_getCameraRotation` multiplies in,
+leaving the transform an identity. Its x therefore runs screen-left while its y
+already matches, so `pan` and `rotate` negate x and not y. Getting this wrong
+inverts a drag on one axis only.
+
+**Rotation is corrected to turn the molecule in place** (`aboutTheMolecule`).
+NGL's pivot is the scene origin, which the camera looks straight down, so the
+pivot is always the centre of the viewport rather than the centre of the
+structure. `center()` lines the two up at load and a pan immediately separates
+them again, because panning moves the structure and not the camera. Every
+rotation after that swings the molecule along an arc — mouse, gesture and idle
+turntable alike, since all three rotate the same group. So a rotation records
+where the structure sat, rotates, and translates back by however far it was
+carried. With no pan the offset is zero and the correction costs nothing.
+
 Overlay labels set `fixedSize`, passed at the **top level** of the `Shape`
 parameters — `getBufferList()` hands the whole parameter object to the buffer,
 and the `labelParams` field the typings advertise for this is a dead default
