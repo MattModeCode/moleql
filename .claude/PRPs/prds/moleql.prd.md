@@ -1,0 +1,403 @@
+# MoleQL — gesture-controlled molecular playground
+
+## Problem Statement
+
+Building and inspecting 3D molecular structures today means choosing between tools that are powerful but hostile (PyMOL, ChimeraX, VMD — steep learning curves, built for researchers who already know what they want) and tools that are approachable but trapped (PhET's Build a Molecule is excellent pedagogy but a closed sandbox of pre-selected puzzles; MolView views but does not build). Nobody offers a single desktop app where you assemble an arbitrary compound from a periodic table, immediately see it in correct 3D geometry with honest computed properties, and manipulate it with your hands on hardware you already own.
+
+The cost of not solving it: the "build it and turn it around in your hands" moment — the one that actually teaches molecular geometry — stays locked behind either a VR headset (Nanome, $8–21/month) or a research-grade tool with a week-long learning curve.
+
+## Evidence
+
+- **Assumption — needs validation.** This PRD is written from a single stakeholder's product vision (2026-07-29). No user interviews, no observed workflow, no demand signal has been collected. Treat every user claim below as a hypothesis.
+- Verified market gap: Mol\* and MolView render but have no builder. Avogadro 2 builds but is a desktop research tool. PhET builds but only within fixed puzzle sets. No open tool combines free-form building + honest properties + 3D manipulation in one approachable desktop app.
+- Verified counter-evidence: gesture control of molecules is **not novel**. UCSF ChimeraX has shipped Leap Motion hand-tracking since 2020 ([docs](https://www.rbvi.ucsf.edu/chimerax/data/leap-july2020/)). Nanome ships hand-tracked VR molecular manipulation commercially. The novelty claim must rest on packaging and accessibility (webcam, no headset, no hardware), not on the interaction model.
+- Verified counter-evidence on usability: a published input-device comparison scored Leap Motion at **56.5 System Usability Scale** versus 72.4 for a regular mouse and 88.7 for a 3D mouse, with the slowest task-completion times and the highest fatigue. Gestures scored *higher* on hedonic ("fun") quality and lower on pragmatic performance ([study](https://www.researchgate.net/publication/360092881_A_usability_comparison_of_input_devices_for_precise_and_intuitive_interaction_with_3D_visualizations)).
+
+**Implication of that last point, stated plainly:** gesture control is an engagement and demonstration feature, not a productivity feature. Designing as though gestures will replace the mouse contradicts the available evidence. Mouse and keyboard must be a first-class, complete input path — not a fallback.
+
+## Proposed Solution
+
+A desktop application that composes existing open-source chemistry infrastructure rather than reimplementing it: a periodic-table drag-and-drop builder that emits a molecular graph, a bundled RDKit process that turns that graph into real 3D coordinates and exact computed descriptors, an established WebGL viewer for rendering, and a MediaPipe hand-landmark pipeline layered on top of the viewer's camera API for gesture manipulation. Roughly all of the chemistry and all of the rendering is borrowed; the code we write is the builder UI, the property panel, the gesture interpretation layer, and the glue.
+
+The alternative — writing our own renderer, our own conformer generation, or our own property calculations — is rejected on effort and on correctness. Chemistry libraries encode decades of domain knowledge that is not worth re-deriving.
+
+## Key Hypothesis
+
+We believe a **free-form molecular builder with hands-on 3D manipulation on commodity hardware** will make molecular geometry tangible for **chemistry learners and educators who lack VR and lack patience for research-grade tooling**.
+
+We'll know we're right when a first-time user, given no instruction beyond the app itself, builds a non-trivial molecule and manipulates it in 3D within 5 minutes, and returns to the app unprompted at least once.
+
+**This hypothesis is currently untested and the primary risk to the entire project.** See Open Questions.
+
+## What We're NOT Building
+
+| Not building | Why |
+|---|---|
+| Our own 3D renderer | NGL/Mol\*/3Dmol.js are MIT/BSD, mature, and handle structures we will never stress |
+| Our own conformer generation or force fields | RDKit's ETKDG + MMFF94 is the reference implementation; reimplementation would be strictly worse |
+| Our own property calculations | RDKit computes descriptors exactly and for free |
+| Predicted melting point as a headline number | Best open models reach only **RMSE ±40 °C** on the Bradley dataset. Displaying a precise-looking melting point for a user-built molecule fabricates precision. See Scientific Honesty Contract |
+| Quantum-accurate stability energies | xTB/GFN2 has no WASM port as of 2026 and is CPU-expensive server-side. Out of scope for MVP |
+| Molecular dynamics / simulation | Different product |
+| Docking, drug design, binding affinity | Different product, different user |
+| VR / AR headset support | Explicitly not the play — the whole point is commodity hardware |
+| Protein editing or mutation | Proteins are view-and-explore only, and post-MVP |
+| **Exhaustive isomer enumeration from a formula** | Combinatorial explosion — C₄H₁₀ has 2 constitutional isomers, C₂₀H₄₂ has roughly 600,000. Any promise of "all isomers" is a promise to hang the app. See Formula Input |
+| VSEPR geometry for transition metals | VSEPR does not describe them; crystal field theory does. Naive classification would be confidently wrong |
+| Multi-user / collaboration | No evidence of need |
+| Cloud accounts, sync, telemetry-by-default | Desktop app, local-first |
+
+## Success Metrics
+
+All targets below are **provisional** — they are set from the technical research, not from observed user behaviour, and should be revised after the first usability session.
+
+| Metric | Target | How measured |
+|---|---|---|
+| Time to first rendered molecule (new user, no instruction) | < 5 min, 80% of testers | Moderated usability session, n≥5 |
+| Gesture pipeline end-to-end latency (camera → landmark → camera update), p95 | < 80 ms | In-app instrumentation, logged locally |
+| Sustained frame rate, molecule of ≤ 200 atoms, integrated GPU | ≥ 30 fps | In-app instrumentation |
+| Gesture recognition precision (intended gesture fires) | ≥ 90% | Scripted gesture test suite against recorded video fixtures |
+| Gesture false-positive rate (gesture fires when user idle) | ≤ 1 per 60 s of idle hands-in-frame | Same fixture suite, idle recordings |
+| Molecule identification hit rate (built structure resolves to a known name) | ≥ 95% for the 100 most common compounds | Automated test against a fixed compound list |
+| VSEPR classification correctness on main-group centres | 100% on a fixed reference set; zero confident-wrong answers on aromatics and metals | Automated test against a hand-checked geometry fixture set |
+| Formula search perceived responsiveness | Loading state visible within 200 ms; results within 5 s | Instrumented, measured against PubChem |
+| Unprompted return rate | ≥ 1 return session per tester within a week | Follow-up with usability testers |
+
+## Open Questions
+
+- [ ] **Who is the actual user?** Student, teacher, hobbyist, or the stakeholder themself? Every scope decision below shifts depending on the answer, and it has not been established. This is the single most important unresolved question.
+- [ ] Is there any demand for this beyond the stakeholder's own interest, or is this a build-for-joy project? Both are legitimate — but they imply different quality bars, different metrics, and different amounts of work. **Answering this changes the PRD.**
+- [ ] Does gesture control survive contact with a real user for more than 90 seconds before fatigue sets in? The SUS evidence says probably not for sustained work. Is a "wow for 2 minutes" feature worth the build cost?
+- [ ] Does RDKit.js (MinimalLib WASM) expose any 3D embedding in its current release? Research says no, but the API surface has been moving — **must be verified by spike, not assumed**, because a yes would remove the Python sidecar and roughly halve the bundle.
+- [ ] Does WKWebView support the WASM SIMD that MediaPipe relies on, at acceptable performance? Determines Tauri viability versus Electron.
+- [ ] What does "stability" mean to the user? Valence-legal? Thermodynamically favourable? Won't-explode? These are three different features with wildly different costs.
+- [ ] Offline behaviour: PubChem lookup requires network. Is an offline-capable local dataset of common compounds required for v1? Formula search makes this sharper — it is network-only with no local fallback.
+- [ ] Does `rdkit.Chem.EnumerateStereoisomers.EnumerateStereoisomers` exist in the pinned RDKit version? Research says no; my understanding says yes. **Cheap to settle with one import, and it decides whether stereo enumeration is a one-liner or 50 lines of hand-rolled permutation.**
+- [ ] When a formula returns 40 known compounds, what is the right cap and ranking? Most-viewed on PubChem, simplest first, or something pedagogically chosen?
+- [ ] Windows and Linux support, or macOS only for v1?
+
+---
+
+## Users & Context
+
+**Primary User** — *provisional, unvalidated*
+
+- **Who**: A chemistry learner or educator (late secondary through undergraduate) who understands molecular formulas on paper but has weak intuition for 3D structure. Owns a laptop with a webcam. Does not own a VR headset and will not buy one.
+- **Current behaviour**: Looks at static textbook diagrams and 2D structural formulas. May have tried PhET simulations. Has probably bounced off PyMOL or never heard of it.
+- **Trigger**: Encountering a molecule whose 3D shape matters — VSEPR geometry, chirality, why water is bent, why benzene is flat — and finding that the flat diagram does not explain it.
+- **Success state**: Has built the molecule themselves, turned it over in 3D, and can now picture it without the app.
+
+**Job to Be Done**
+
+When I'm trying to understand why a molecule behaves the way it does, I want to build it myself and physically turn it around, so I can develop a spatial intuition that a diagram cannot give me.
+
+**Non-Users**
+
+- Working computational chemists — they have PyMOL and ChimeraX, they are fast in them, and gesture control would slow them down. Do not design for them.
+- Drug discovery / docking workflows — different product entirely.
+- VR-first users — Nanome serves them and serves them better.
+- Anyone needing publication-quality figure output — PyMOL owns that.
+
+---
+
+## Solution Detail
+
+### Scientific Honesty Contract
+
+This is a product constraint, not a nice-to-have. The property panel is split into three visually distinct sections and a value may never appear in the wrong one:
+
+| Section | Contains | Caveat shown |
+|---|---|---|
+| **Computed** | Molecular weight, molecular formula, LogP (Crippen), TPSA, H-bond donors/acceptors, rotatable bonds, formal charge, aromatic ring count | None needed — these are exact calculations from the structure |
+| **Retrieved** | IUPAC name, common synonyms, PubChem CID, experimentally measured properties where PubChem has them | Source attribution + link |
+| **Estimated** | Anything model-predicted, if included at all | Mandatory error bound displayed inline (e.g. "≈ 84 °C, ±40 °C"), visually de-emphasized |
+
+If a value cannot be placed honestly in one of these three sections, it does not ship. The user asked for "all other stats that you could possibly think of that can be predicted" — the honest answer is that the *computed* list is long and free, and the *predicted* list is short and unreliable, and the product is better for saying so.
+
+**Stability**, for MVP, means exactly one thing: **valence-legal**. RDKit's `SanitizeMol()` / `DetectChemistryProblems()` returns a real pass/fail with a human-readable reason ("Explicit valence for atom # 1 N, 4, is greater than permitted"). That is honest, cheap, instant, and genuinely useful — it tells the user their structure is impossible and why. Thermodynamic stability is explicitly deferred.
+
+### Formula Input, Isomers, and Geometry Overlays
+
+Three requested features that share one theme: they are all easy to *describe* and each contains a specific trap.
+
+**Formula input — "type C₆H₁₂O₆, get structures back."**
+
+The naive reading is "enumerate every molecule with this formula," and that is not shippable. Constitutional isomer counts explode: C₄H₁₀ has 2, C₁₀H₂₂ has 75, C₂₀H₄₂ has roughly 600,000. There is no cap that is both scientifically honest and computationally safe across arbitrary user input.
+
+The only maintained open-source structure generator is **MAYGEN** (MIT, Java, [repo](https://github.com/MehmetAzizYirik/MAYGEN)) — and it is unmaintained (last commit ~14 months ago) and would drag a JVM into the bundle. SURGE's repo is dead. MOLGEN is commercial and non-redistributable.
+
+**The shippable feature is retrieval, not generation:** query PubChem for known compounds matching the formula, ranked by relevance, capped at a fixed number, with the cap stated in the UI. This is honest ("here are the known compounds with this formula"), fast, and covers essentially every formula a learner will type. Note the constraint discovered in research: PubChem formula search is **asynchronous** — it returns a `ListKey` that must be polled, with 2–4 s minimum latency. It cannot sit on the interactive path; it needs a background fetch with a visible loading state and a local cache.
+
+Above roughly C₁₀, the UI must say plainly that the known-compound list is a sample of a much larger isomer space, not the whole of it.
+
+**Isomer classification — "state the type of isomer."**
+
+Splits cleanly into what is reliable and what is heuristic:
+
+| Reliable (RDKit, verified) | Method |
+|---|---|
+| Constitutional vs. stereoisomer | Compare canonical SMILES with stereochemistry stripped; identical connectivity means stereoisomers |
+| Enantiomer vs. diastereomer | InChI layer comparison — `/c` connectivity, `/t` tetrahedral stereo, `/m` and `/s` for mirror-image relationships |
+| R/S chirality centres | `FindMolChiralCenters`, `AssignCIPLabels` |
+| E/Z double-bond stereo | RDKit bond stereo descriptors |
+
+| Heuristic (custom code, ~medium effort) | Why |
+|---|---|
+| Chain vs. positional vs. functional-group isomer | RDKit does not classify these. Requires graph comparison for skeleton differences and SMARTS functional-group matching. Doable, but it is *our* code and it will have edge cases |
+
+**Disputed finding, must be resolved by spike:** the research pass reported that RDKit has no `EnumerateStereoisomers`. That contradicts my understanding — `rdkit.Chem.EnumerateStereoisomers.EnumerateStereoisomers` has existed for years. Do not write the manual 2^N permutation fallback until someone has actually run `from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers` against the pinned RDKit version. If it exists, that is ~50 lines of custom code deleted.
+
+**VSEPR and bond angles.**
+
+Bond angles are genuinely trivial: `rdMolTransforms.GetAngleDeg(conf, i, j, k)` against an existing 3D conformer. (Research cited this as `AllChem.GetAngleDeg`; confirm the exact module path at implementation time — it lives in `rdMolTransforms`.)
+
+VSEPR shape naming has **no open-source implementation to borrow** and must be hand-rolled — but it is small. Steric number = bonded atoms + lone pairs, where lone pairs derive from valence electrons minus bonding electrons, adjusted for formal charge and radicals. RDKit exposes every input needed (`GetPeriodicTable().GetNumOuterElecs()`, `GetBondTypeAsDouble()`, `GetFormalCharge()`, `GetNumRadicalElectrons()`). A steric-number lookup table maps to the standard names: linear, bent, trigonal planar, trigonal pyramidal, tetrahedral, seesaw, T-shaped, octahedral, square planar. Roughly 100 lines.
+
+The trap is where VSEPR quietly gives wrong answers: **aromatic heteroatoms** (lone pairs delocalized into the π system) and **transition metals** (wrong theory entirely). The feature must detect both and display "not applicable" rather than a confident wrong shape. That is why the capability is scoped to main-group elements — the "(if available)" in the original request is exactly right, and the app should be the thing that knows when it is not available.
+
+### Core Capabilities (MoSCoW)
+
+| Priority | Capability | Rationale |
+|---|---|---|
+| Must | Periodic table palette; drag element into 3D workspace | The core interaction the whole product is built around |
+| Must | Bond atoms together; bond order selection (single/double/triple) | Without bonding there is no molecule |
+| Must | Live valence validation with human-readable reason | The honest, achievable version of "stability" |
+| Must | 3D geometry generation from the built graph (ETKDG + MMFF94) | "Two H onto an O gives you *bent* water at 104.5°" is the payoff moment |
+| Must | Compound identification — resolve structure to name and synonyms | The "you built water!" recognition moment |
+| Must | Computed property panel (RDKit descriptors) | Honest, free, and the informational substance of the app |
+| Must | Full mouse/keyboard camera control (orbit, zoom, pan) | Evidence says this is the *better* input path; it is not a fallback |
+| Must | Camera permission handling, and full app function with camera denied | Privacy and graceful degradation |
+| Should | Hand-gesture camera control: pinch-drag, palm-dome rotate, two-hand zoom | The differentiating feature — but Should, not Must, because the app must be complete without it |
+| Should | Duplicate / copy a built molecule; multiple molecules in one scene | Explicit stakeholder request ("duplicate and add them in") |
+| Should | Save / load a built molecule locally | Losing work is unacceptable once building takes more than a minute |
+| Should | Common-compound presets (water, methane, benzene, caffeine…) | Onramp; also the automated test fixture set |
+| Should | Bond angle overlay toggle | Trivial to compute from an existing conformer; high teaching value; no honesty risk |
+| Should | Formula input → known compounds from PubChem, ranked and capped | The shippable form of "type a formula, get a structure." Retrieval, not enumeration |
+| Should | VSEPR shape name per centre atom, main-group only, with explicit "not applicable" for aromatics and transition metals | ~100 lines, directly serves the geometry-intuition goal, but only honest when scoped |
+| Should | Swap between retrieved isomers; label constitutional vs. stereoisomer, with R/S and E/Z | The reliable half of isomer classification, straight from RDKit and InChI layers |
+| Could | Constitutional subtype labels (chain / positional / functional) | Custom heuristics, edge cases, our code to maintain. Only after the reliable half ships |
+| Could | Stereoisomer enumeration for a given skeleton | Cheap *if* RDKit's `EnumerateStereoisomers` exists as expected — resolve the disputed finding first |
+| Could | Four-finger swipe for fast spin | Fun, low information value, high false-positive risk |
+| Could | Gesture onboarding / calibration flow | Likely necessary in practice; scope after gesture spike |
+| Could | Ball-and-stick / space-filling / wireframe representation toggle | Cheap — viewers already support it |
+| Won't (v1) | Protein search and rendering | Deferred by explicit stakeholder decision; also a different data path and a different performance class |
+| Won't (v1) | Predicted melting point as a primary stat | Fails the honesty contract at ±40 °C |
+| Won't (v1) | Any cloud service, account, or sync | Local-first desktop app |
+
+### MVP Scope
+
+The minimum that tests the hypothesis:
+
+1. Periodic table palette → place atoms → bond them → get real 3D geometry.
+2. Valence validation with a readable reason.
+3. Computed property panel + compound name lookup.
+4. Mouse camera control that fully works.
+5. **One** gesture — two-hand zoom or pinch-drag rotate, whichever the spike proves most reliable — as the hypothesis probe.
+
+Shipping one well-tuned gesture beats shipping four unreliable ones. Four gestures multiply the false-positive surface and each needs its own tuning against the clutch problem. If one gesture does not feel good, four will not either, and we will have learned it four times as expensively.
+
+### User Flow
+
+Critical path — shortest route to value:
+
+1. Launch. Workspace, periodic-table palette on the left, empty 3D scene.
+2. Drag **O** into the scene. It appears as a single atom, properties panel shows what is knowable.
+3. Drag **H**, drop near the O — snaps into a bond. Repeat.
+4. Geometry solves. The molecule visibly relaxes into bent geometry. Panel updates: **Water**, H₂O, 18.02 g/mol, valence OK.
+5. Grab it with the mouse and turn it. See the bend from every angle.
+6. (Gesture path) Raise both hands; move them apart; the molecule zooms.
+
+The moment in step 4 — a thing you assembled being *named back to you* — is the emotional core of the product. Everything else supports it.
+
+---
+
+## Technical Approach
+
+**Feasibility**: **HIGH** for the chemistry and rendering. **MEDIUM** for gestures — the technology works, but whether the resulting interaction is *good* is genuinely unknown and is what the spike must answer.
+
+### Stack
+
+| Layer | Choice | License | Why |
+|---|---|---|---|
+| Shell | Electron (MVP) | MIT | Bundles Chromium, so MediaPipe's WASM SIMD and WebGL behaviour are guaranteed rather than hoped for. Tauri v2 ships 10–50 MB against Electron's 150–300 MB, but that advantage largely evaporates once a Python sidecar is bundled anyway, and WKWebView introduces WASM SIMD risk on the single most uncertain part of the product. Revisit Tauri after the gesture pipeline is proven |
+| 3D viewer | NGL Viewer | MIT | The only candidate with a **verified** programmatic camera API (`stage.viewerControls.orient()`, `stage.animationControls.rotate()`) — non-negotiable, since gestures drive the camera. Mol\* handles far larger structures and becomes the right choice when proteins arrive |
+| Hand tracking | `@mediapipe/tasks-vision` HandLandmarker | Apache 2.0 | 21 landmarks/hand, 2+ hands, world coordinates in metres, 7.71 MB model. Legacy `@mediapipe/hands` is deprecated — do not use it |
+| Chemistry engine | RDKit via bundled Python sidecar | BSD-3 | ETKDG 3D embedding, MMFF94/UFF optimization, `SanitizeMol()`, and all descriptors. **RDKit.js WASM does not expose 3D embedding or force fields** (distance-geometry and force-field C++ does not compile cleanly under Emscripten), and RDKit is unavailable under Pyodide for the same reason |
+| Compound identification | PubChem PUG-REST | Public domain | `POST /compound/smiles/JSON` → CID, IUPAC name, synonyms, formula, MW in < 200 ms. Rate limit **5 req/sec** — must be throttled and cached client-side |
+| Periodic table data | Bowserinator/Periodic-Table-JSON or `mendeleev` | MIT | Covalent radii, CPK colours, electronegativity, valence |
+| Builder UI | Custom | — | Ketcher is the mature editor but is 2D and has **no periodic-table palette**; the drag-elements-as-building-blocks interaction is the product's distinguishing UI and has no off-the-shelf match. This is the main thing we actually write |
+
+### Architecture Notes
+
+- **Sidecar boundary**: renderer sends a molecular graph (or SMILES) over IPC; the Python process returns 3D coordinates, sanitization result, and descriptors. Keep this interface narrow and versioned — it is the seam where a future RDKit.js improvement could delete the sidecar entirely.
+- **Gesture layer is strictly additive**: it emits the same camera-control events the mouse emits. Nothing downstream of the input layer knows or cares which produced them. This makes the "app works fully with camera denied" requirement automatic rather than a special case.
+- **Landmark smoothing is mandatory**: exponential moving average (α ≈ 0.5) or a Kalman filter. Raw MediaPipe landmarks jitter enough to make a molecule visibly tremble.
+- **The clutch problem needs an explicit design decision, not a threshold.** The app must distinguish "the user is manipulating" from "the user's hands happen to be in frame." Candidate approaches: an explicit engage pose, a confidence-gated dwell, or a defined active zone. Unsolved clutch design is the most likely cause of the app feeling broken.
+- **Camera frames never leave the machine.** Processing is entirely local. Say so in the UI, at the permission prompt.
+- macOS requires `NSCameraUsageDescription` in Info.plist regardless of runtime permission plugins.
+
+### Technical Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Gestures feel bad — imprecise, fatiguing, false-firing | **High** | High | Spike first, before any product code. Ship one tuned gesture, not four. Keep mouse fully first-class so a gesture failure degrades the product instead of killing it |
+| Clutch problem unsolved — molecule moves when user didn't intend | High | High | Explicit engage/disengage design, validated against idle-hands video fixtures in the automated test suite |
+| Latency exceeds the ~100 ms "feels laggy" threshold | Medium | High | Budget is 35–70 ms realistic; instrument p95 from day one. Decouple inference rate from render rate; throttle rather than force 60 fps |
+| Python sidecar bloats bundle to 150–300 MB | High | Medium | Accepted cost for correct chemistry. Trim the RDKit build. Re-evaluate if RDKit.js gains 3D embedding |
+| Sidecar packaging/signing pain across platforms | Medium | Medium | macOS-only v1; PyInstaller spec pinned and CI-built early, not at release time |
+| PubChem 5 req/s limit or downtime breaks identification | Medium | Medium | Aggressive local cache; bundle a local dataset of the ~500 most common compounds; degrade to computed-properties-only |
+| MediaPipe fps below 30 on integrated graphics (one report: 18 fps on M1 Mac mini) | Medium | Medium | Benchmark on target hardware during the spike. Decouple inference from render. Publish honest minimum specs |
+| Building arbitrary atom arrangements produces chemically nonsensical input RDKit refuses | Medium | Low | This is a *feature* — surface the sanitization reason as the teaching moment |
+| Scope creep into proteins before molecules are good | Medium | High | Proteins are a separate phase behind an explicit gate |
+| User types a formula and expects *every* isomer; gets a capped list and feels lied to | High | Medium | Disclose the cap in the UI, and state explicitly when the known-compound list is a sample of a larger isomer space rather than the whole of it |
+| PubChem formula search latency (2–4 s, async ListKey polling) reads as the app being broken | Medium | Medium | Background fetch with a visible loading state; never block the interactive path; cache aggressively |
+| VSEPR classifier gives a confident wrong shape for an aromatic heteroatom or a metal | Medium | **High** | Detect and refuse rather than guess. A wrong shape in a teaching tool actively miseducates — this is worse than the feature being absent |
+| Custom constitutional-subtype heuristics mislabel isomers | Medium | Medium | Deferred to Could. Ship the reliable classification first; treat subtypes as a separate, tested increment |
+
+---
+
+## Implementation Phases
+
+<!--
+  STATUS: pending | in-progress | complete
+  PARALLEL: phases that can run concurrently
+  DEPENDS: phases that must complete first
+  PRP: link to generated plan file once created
+-->
+
+| # | Phase | Description | Status | Parallel | Depends | PRP Plan |
+|---|-------|-------------|--------|----------|---------|----------|
+| 0 | Gesture spike | Throwaway prototype: webcam → landmarks → orbiting a cube. Answer "does this feel good?" | pending | with 1 | - | - |
+| 1 | Chemistry spike | Throwaway: Electron + Python/RDKit sidecar. SMILES in, 3D coords + descriptors + sanitization out. Verify RDKit.js 3D claim | pending | with 0 | - | - |
+| 2 | Decision gate | Review both spikes. Confirm or kill gestures; confirm sidecar vs WASM; confirm Electron vs Tauri | pending | - | 0, 1 | - |
+| 3 | App shell + viewer | Electron shell, NGL viewer, full mouse camera control, load a preset molecule. No building, no gestures | pending | - | 2 | - |
+| 4 | Builder UI | Periodic table palette, atom placement, bonding, molecular graph model | pending | with 5 | 3 | - |
+| 5 | Chemistry integration | Productionized sidecar: geometry solve, valence validation, descriptors, PubChem lookup + cache | pending | with 4 | 3 | - |
+| 6 | Property panel | Three-section honest display: computed / retrieved / estimated | pending | - | 5 | - |
+| 7 | Gesture layer | One tuned gesture, clutch design, smoothing, latency instrumentation, camera-denied path | pending | - | 4, 6 | - |
+| 8 | Usability test | n≥5 first-time users against the metrics table. **Validate or kill the core hypothesis** | pending | - | 7 | - |
+| 9 | Playground polish | Duplicate molecules, save/load, presets, representation toggle | pending | - | 8 | - |
+| 10 | Geometry overlays | Bond angle display toggle; VSEPR shape naming for main-group centres with "not applicable" detection | pending | with 11 | 8 | - |
+| 11 | Formula input + isomers | Formula → async PubChem lookup, ranked and capped; isomer switcher; constitutional vs. stereo classification with R/S and E/Z | pending | with 10 | 8 | - |
+| 12 | Proteins | RCSB name search, AlphaFold fetch, Mol\* for large structures, pLDDT confidence display | pending | - | 9 | - |
+
+### Phase Details
+
+**Phase 0: Gesture spike**
+- **Goal**: Find out whether webcam gesture manipulation of a 3D object is pleasant or merely possible.
+- **Scope**: MediaPipe HandLandmarker + a spinning cube. Measure fps and p95 latency on the actual target laptop. Try pinch-drag, palm-dome, two-hand zoom. Try the clutch.
+- **Success signal**: A written verdict with numbers, plus a recommendation of which single gesture to ship. "It works" is not a verdict; "p95 latency 62 ms, two-hand zoom felt natural, palm-dome false-fired constantly" is.
+
+**Phase 1: Chemistry spike**
+- **Goal**: Prove the chemistry pipeline and settle the sidecar question.
+- **Scope**: Minimal Electron app, bundled Python + RDKit. SMILES in → 3D coords, descriptors, sanitization out. Measure bundle size and cold-start time. **Independently verify** whether current RDKit.js exposes 3D embedding.
+- **Success signal**: Water, benzene, and caffeine each render with correct geometry from a round-trip through the sidecar. Bundle size and startup latency recorded.
+
+**Phase 2: Decision gate**
+- **Goal**: Convert spike findings into committed architecture.
+- **Scope**: No code. Update this PRD with resolved decisions and revised metrics.
+- **Success signal**: Gestures explicitly confirmed or killed. If killed, the product is still a good molecular playground — say so, and continue.
+
+**Phase 3: App shell + viewer**
+- **Goal**: A real app that renders a molecule and is fully usable with a mouse.
+- **Scope**: Electron shell, NGL integration, orbit/zoom/pan, preset molecule loading, camera permission plumbing (unused for now).
+- **Success signal**: Caffeine loads and orbits smoothly at ≥ 30 fps on integrated graphics.
+
+**Phase 4: Builder UI**
+- **Goal**: The interaction the product exists for.
+- **Scope**: Periodic table palette, drag-to-place, proximity bonding, bond order, delete, undo, molecular graph data model.
+- **Success signal**: A user assembles water from three atoms without instruction.
+
+**Phase 5: Chemistry integration**
+- **Goal**: The built graph becomes real chemistry.
+- **Scope**: Productionized sidecar. Graph → geometry solve. Live valence validation. Descriptor computation. PubChem identification with throttle + cache + offline fallback.
+- **Success signal**: 95% of a 100-common-compound fixture set resolves to the correct name; every invalid structure produces a readable reason.
+
+**Phase 6: Property panel**
+- **Goal**: Present chemistry honestly.
+- **Scope**: Three-section panel per the honesty contract; source attribution; error bounds on anything estimated.
+- **Success signal**: A chemist reviewing the panel finds nothing overstated.
+
+**Phase 7: Gesture layer**
+- **Goal**: The differentiating feature, done once and done well.
+- **Scope**: One gesture. Clutch engage/disengage. EMA smoothing. Latency instrumentation. Gesture test fixtures including idle-hands false-positive recordings. Camera-denied path verified.
+- **Success signal**: ≥ 90% precision, ≤ 1 false positive per 60 s idle, p95 latency < 80 ms.
+
+**Phase 8: Usability test**
+- **Goal**: Test the hypothesis rather than assume it.
+- **Scope**: n≥5 first-time users, moderated, against the metrics table. Follow up a week later for return rate.
+- **Success signal**: An honest verdict. A failure here is a successful phase — it is cheaper to learn it now than after building proteins.
+
+**Phase 9: Playground polish**
+- **Goal**: Deliver the "playground" the vision describes.
+- **Scope**: Duplicate molecules, multi-molecule scenes, save/load, preset library, representation toggle.
+- **Success signal**: A user builds three different compounds in one session and keeps them.
+
+**Phase 10: Geometry overlays**
+- **Goal**: Make the geometry the app already computes visible and named.
+- **Scope**: Bond angle overlay toggle via `rdMolTransforms.GetAngleDeg`. VSEPR classifier from steric number, main-group elements only. Aromatic-heteroatom and transition-metal detection that displays "not applicable" instead of guessing.
+- **Success signal**: Water reads 104.5° and *bent*; methane reads 109.5° and *tetrahedral*; ammonia reads *trigonal pyramidal*; benzene's carbons and ferrocene's iron both correctly decline to be classified.
+
+**Phase 11: Formula input + isomers**
+- **Goal**: Type a formula, explore what exists with it.
+- **Scope**: Formula parser and validator. Async PubChem formula search with ListKey polling, loading state, and cache. Ranked, capped result list with the cap disclosed. Isomer switcher in the viewer. Constitutional-vs-stereo classification by canonical SMILES and InChI layer comparison, plus R/S and E/Z labels. **First task: resolve the `EnumerateStereoisomers` dispute** — it determines whether stereo enumeration is 50 lines of our code or one import.
+- **Success signal**: C₄H₁₀ returns butane and isobutane, correctly labelled constitutional isomers, switchable in 3D. A large formula returns a capped list that visibly says it is a sample rather than the complete isomer space.
+
+**Phase 12: Proteins**
+- **Goal**: The deferred half of the vision.
+- **Scope**: RCSB search-by-name, UniProt accession resolution, AlphaFold fetch, Mol\* for large structures, pLDDT confidence surfaced as predicted-not-measured.
+- **Success signal**: Typing "hemoglobin" renders a structure that can be manipulated at ≥ 30 fps.
+
+### Parallelism Notes
+
+Phases 0 and 1 are the two independent unknowns and must run concurrently and *first* — both are throwaway code whose only deliverable is a decision. Phases 4 and 5 parallelize cleanly because the molecular graph data model is the contract between them: define it at the end of Phase 3 and the builder and the chemistry engine can be built against it independently. Phases 10 and 11 are independent of each other — one is a pure local computation over an existing conformer, the other is a network-and-classification feature — and both depend only on the app being real and validated. Everything else is serial.
+
+---
+
+## Decisions Log
+
+| Decision | Choice | Alternatives | Rationale |
+|---|---|---|---|
+| Desktop shell | Electron for MVP | Tauri v2, pure web | Guaranteed Chromium removes WASM SIMD / WebGL variance from the riskiest subsystem. Tauri's size win shrinks once a Python sidecar ships anyway. Revisit post-gesture-spike |
+| 3D viewer | NGL Viewer | Mol\*, 3Dmol.js, miew | Only candidate with verified programmatic camera control, which gestures require. Mol\* is the successor when proteins arrive |
+| Chemistry runtime | Bundled Python + RDKit sidecar | RDKit.js WASM, OpenBabel WASM, server API | RDKit.js lacks 3D embedding and force fields; Pyodide cannot host RDKit; OpenBabel WASM is ~50 MB, GPL-3.0, and its npm package is dead. A server API would break local-first |
+| Hand tracking | MediaPipe Tasks Vision | TF.js hand-pose-detection, Leap Motion, Apple Vision | Commodity webcam requirement rules out Leap hardware; cross-platform rules out Apple Vision; MediaPipe is the best-supported and is Apache 2.0 |
+| Gesture recognition | Hand-written from landmark geometry | MediaPipe GestureRecognizer, custom-trained model | The built-in recognizer ships only 7 static poses (thumbs up/down, peace, point, fist, wave, ILY) — none of the ones wanted. Model Maker training is premature before the spike |
+| Gesture count in MVP | One | Four, as originally specified | Each gesture multiplies false-positive surface and tuning cost. Prove the interaction once |
+| "Stability" definition | Valence-legal, via `SanitizeMol()` | Thermodynamic, xTB/GFN2 energy | The only definition that is cheap, honest, instant, and pedagogically useful. No WASM xTB exists |
+| Melting point | Excluded from v1 | Show with error bars, show bare | ±40 °C RMSE fails the honesty contract as a headline stat |
+| Mouse input status | First-class, complete | Gesture-primary with mouse fallback | Published SUS evidence puts gesture at 56.5 vs mouse 72.4. Designing gesture-primary contradicts the evidence |
+| Proteins | Phase 12, behind a gate | MVP inclusion | Stakeholder deferred them; they are also a different data path and performance class |
+| Builder UI | Custom-built | Ketcher, JSME, Kekule.js | All are 2D and none has a periodic-table palette. This is the one place custom code is genuinely warranted |
+| Formula → structures | Retrieve known compounds from PubChem, ranked and capped | Exhaustive enumeration via MAYGEN, MOLGEN, SURGE | C₂₀H₄₂ has ~600,000 constitutional isomers. MAYGEN is MIT but unmaintained and drags in a JVM; SURGE is dead; MOLGEN is non-redistributable. Retrieval is honest, fast, and covers real learner input |
+| Formula search execution | Async with polling + cache | Synchronous on the interactive path | PubChem formula search returns a `ListKey` requiring polling, 2–4 s minimum. It cannot block the UI |
+| Isomer classification depth | Constitutional-vs-stereo + R/S + E/Z first; subtypes later | Full taxonomy immediately | The first set is reliable RDKit and InChI-layer work. Chain/positional/functional needs custom graph heuristics that we would own and maintain |
+| VSEPR scope | Main-group elements only, explicit "not applicable" otherwise | Classify everything | Aromatic heteroatoms delocalize lone pairs and transition metals need crystal field theory. A confident wrong shape is worse than an honest refusal |
+
+---
+
+## Research Summary
+
+**Market Context**
+
+Gesture-controlled molecular visualization already exists — ChimeraX has had Leap Motion support since 2020, Nanome sells hand-tracked VR molecular manipulation, and the research literature goes back to at least 2015. The gap is not the interaction model; it is that every existing implementation demands either specialized hardware or research-tool expertise. Meanwhile the visualization tools (Mol\*, MolView, PyMOL) do not build molecules and the educational builders (PhET) do not free-form build. MoleQL's defensible position is packaging: free-form building plus 3D manipulation plus honest chemistry on a laptop with a webcam.
+
+The usability literature is a genuine warning. Leap Motion scored 56.5 SUS against a mouse's 72.4 and a 3D mouse's 88.7, with the slowest completion times and highest fatigue — but notably higher hedonic ("fun") ratings. That pattern describes an engagement feature, not a productivity feature, and the product should be built accordingly.
+
+**Technical Context**
+
+Every hard part has a mature open-source answer, which validates the "write as little as possible" instinct. RDKit provides 3D embedding, force fields, valence checking, and descriptors under BSD-3. NGL and Mol\* render under MIT. MediaPipe tracks hands under Apache 2.0. PubChem identifies compounds in the public domain. AlphaFold provides 214M protein structures under CC-BY-4.0.
+
+Two research findings materially changed this document. First, **RDKit.js WASM cannot generate 3D conformers or run force fields** — the distance-geometry and force-field C++ does not compile cleanly under Emscripten, and Pyodide cannot host RDKit for the same reason. This forces a bundled Python sidecar and its 150–300 MB, which in turn undermines the case for Tauri over Electron. Second, **melting-point prediction is only accurate to about ±40 °C**, which disqualifies it as a headline statistic and prompted the three-section honesty contract for the property panel.
+
+The gesture pipeline is technically sound — 35–70 ms end-to-end is achievable against a ~100 ms perceptual threshold — but the named failure modes (clutch ambiguity, gorilla-arm fatigue, landmark jitter, occlusion) are interaction-design problems rather than engineering problems, and none of them is solved by better code alone.
+
+A later research pass on formula input, isomers, and VSEPR found the same shape of answer a third time: the feature as first described contains a trap, and the honest version is both smaller and more useful. Exhaustive isomer enumeration is combinatorially impossible in the general case and has no maintained open-source generator, so the feature becomes retrieval from PubChem. Isomer classification splits into a reliable RDKit-and-InChI half and a heuristic half that should not ship together. VSEPR has no library to borrow but is roughly 100 lines — provided it refuses to answer for aromatics and transition metals.
+
+One research claim is recorded as **disputed rather than accepted**: that RDKit lacks `EnumerateStereoisomers`. It contradicts prior knowledge, it is trivially checkable, and it is flagged as a spike task rather than written into the plan as fact.
+
+---
+
+*Generated: 2026-07-29*
+*Last updated: 2026-07-29 — added formula input, isomer classification, and VSEPR/bond-angle overlays (Phases 10–11); proteins moved to Phase 12*
+*Status: DRAFT — core user hypothesis unvalidated; Phases 0–2 exist to resolve the technical unknowns before product code is written*
