@@ -19,3 +19,5 @@ models/
 # Packaging output
 release/
 dist-sidecar/
+# setuptools leaves these behind when the sidecar package is pip-installed
+sidecar/build/
