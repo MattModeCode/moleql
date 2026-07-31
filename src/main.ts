@@ -14,6 +14,7 @@ import {
   type PanelViewState,
   type StripViewState,
 } from './app';
+import { chemPort } from './chem-port';
 import type { BondOrder } from './builder/graph';
 import { PaletteView } from './builder/palette-view';
 import {
@@ -246,14 +247,7 @@ function renderStereoSection(stereo: Parameters<StereoView['render']>[0]['stereo
 }
 
 const controller = new MoleculeController({
-  chem: {
-    analyze: (input) => window.moleql.chem.analyze(input),
-    conformer: (input) => window.moleql.chem.conformer(input),
-    descriptors: (input) => window.moleql.chem.descriptors(input),
-    angles: (input) => window.moleql.chem.angles(input),
-    vsepr: (input) => window.moleql.chem.vsepr(input),
-    predict: (input) => window.moleql.chem.predict(input),
-  },
+  chem: chemPort(window.moleql.chem),
   identify: (smiles) => window.moleql.identify(smiles),
   showStructure: (molblock) => {
     loadedSymbols = molblockSymbols(molblock);
