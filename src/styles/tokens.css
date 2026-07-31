@@ -1,0 +1,87 @@
+/*
+ * Design tokens: instrument dark.
+ *
+ * One palette for the whole app. The stage is near-black so the molecule —
+ * lit, saturated, three-dimensional — is the brightest thing on screen. Chrome
+ * sits a step above it in lightness, text two steps, and a single teal accent
+ * marks the active and the interactive. Colour beyond that is information:
+ * warnings amber, errors red, success green, never decoration.
+ *
+ * No webfonts: the renderer is offline by contract (CSP font-src 'self'), so
+ * the stacks below resolve to the best installed UI and mono faces.
+ */
+
+:root {
+  /* Surfaces, darkest (stage) to lightest (raised chrome) */
+  --bg-app: #0b0e14;
+  --bg-stage: #0d1117;
+  --bg-surface: #11151d;
+  --bg-raised: #161b26;
+  --bg-hover: #1c2230;
+  --bg-active: #222a3a;
+
+  /* Lines */
+  --border: #232a38;
+  --border-strong: #2e3648;
+
+  /* Text */
+  --text: #e6e9ef;
+  --text-dim: #98a2b3;
+  --text-faint: #667085;
+
+  /* The one accent. Active mode, focus, primary actions. */
+  --accent: #2dd4bf;
+  --accent-strong: #14b8a6;
+  --accent-soft: rgba(45, 212, 191, 0.12);
+  --accent-ring: rgba(45, 212, 191, 0.45);
+
+  /* Colour as information */
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --error: #f87171;
+  --info: #60a5fa;
+  --error-soft: rgba(248, 113, 113, 0.12);
+  --warning-soft: rgba(251, 191, 36, 0.12);
+  --success-soft: rgba(74, 222, 128, 0.12);
+
+  /* Honesty-contract tier colours (computed / retrieved / estimated) */
+  --tier-computed: #60a5fa;
+  --tier-retrieved: #10b981;
+  --tier-estimated: #a78bfa;
+
+  /* Type */
+  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
+
+  /* Rhythm */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 40px;
+
+  /* Shape */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 10px;
+
+  /* Depth: black only, hints not glows */
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-raised: 0 4px 16px rgba(0, 0, 0, 0.5), 0 2px 4px rgba(0, 0, 0, 0.3);
+
+  /* Shell dimensions */
+  --nav-width: 72px;
+  --dock-width: 400px;
+
+  /* Motion */
+  --ease-fast: 120ms ease;
+  --ease: 180ms ease;
+}

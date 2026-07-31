@@ -238,29 +238,44 @@ class ClickArbiter {
 }
 ```
 
-### `src/shell/shell-state.ts`
+### `src/shell/mode-state.ts`
 
-Which rail disclosures are open, and whether focus mode is on. Persisted through
-an injected store under the `shell` preferences key, except `focusMode`, which
-is session-only: launching into a UI with no visible controls is a surprise, for
-the same reason gestures are opt-in per session.
+Which screen the app is on. The 2026-07 frontend overhaul replaced the single
+rail of stacked disclosures with modes: three stage modes that share the 3D
+viewport (`view`, `build`, `analyze`) and four full screens (`search`,
+`library`, `settings`, `help`). The mode is persisted under the `mode`
+preferences key; `focusMode` is session-only for the same reason gestures are
+opt-in per session. Focus mode belongs to the stage: entering it from a screen
+mode returns to `view` first, and leaving the stage exits it.
 
 ```ts
-type SectionId = 'palette' | 'settings' | 'library' | 'formula'
-SECTION_IDS: readonly SectionId[]
-DEFAULT_SHELL: ShellState                                      // palette open, rest closed
-class Shell {
-  constructor(store?: ShellStore)
-  readonly state: ShellState
+type ModeId = 'view' | 'build' | 'analyze' | 'search' | 'library' | 'settings' | 'help'
+MODE_IDS: readonly ModeId[]
+DEFAULT_MODE: ModeId                                            // 'view'
+isStageMode(mode: ModeId): boolean
+class Modes {
+  constructor(store?: ModeStore)
+  readonly state: ModeState
+  readonly mode: ModeId
   readonly focusMode: boolean
-  isOpen(id: SectionId): boolean
-  toggle(id: SectionId): ShellState
-  setOpen(id: SectionId, open: boolean): ShellState
-  setFocusMode(on: boolean): ShellState
-  toggleFocusMode(): ShellState
-  hydrate(persisted: Partial<ShellState> | null): ShellState
+  setMode(mode: ModeId): ModeState
+  setFocusMode(on: boolean): ModeState
+  toggleFocusMode(): ModeState
+  hydrate(persisted: Partial<ModeState> | null): ModeState
 }
 ```
+
+Around the mode shell sit the overhaul's other renderer modules, all in the
+same imperative view style (constructed once, `render(state)`, handler
+objects): `src/welcome/` (first-run onramp; `welcome.dismissed` pref),
+`src/analyze/` (stereo view over `chem.stereo` — R/S, E/Z, isomer relations —
+gated by `stereoEnabled()` exactly like overlays), `src/panel/rows.ts` (the
+computed-descriptor rows as data, shared by the panel and the stage's pinned
+HUD), `src/gesture/status-text.ts` (plain-language HUD; telemetry behind the
+`gesture.telemetry` pref), `src/gesture/onboarding-steps.ts` + `onboarding-view.ts`
+(skippable one-gesture-at-a-time tutorial; `gesture.onboarded` pref), and
+`src/help/help-view.ts` (shortcut/gesture reference, attribution, metrics
+export).
 
 ### `src/viewer/autorotate.ts`
 

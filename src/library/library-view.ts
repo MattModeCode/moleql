@@ -186,11 +186,25 @@ export class LibraryView {
     loadButton.type = 'button';
     loadButton.addEventListener('click', () => this.handleLoad(entry.name));
 
+    // Two-step delete: the first click arms, the second deletes. A native
+    // confirm() dialog would block the renderer's event loop, and a single
+    // click destroying stored work is the wrong default.
     const deleteButton = document.createElement('button');
     deleteButton.textContent = 'Delete';
     deleteButton.className = 'library-button library-delete-button';
     deleteButton.type = 'button';
-    deleteButton.addEventListener('click', () => this.handleDelete(entry.name));
+    deleteButton.addEventListener('click', () => {
+      if (deleteButton.dataset.armed === 'true') {
+        this.handleDelete(entry.name);
+        return;
+      }
+      deleteButton.dataset.armed = 'true';
+      deleteButton.textContent = 'Confirm delete';
+    });
+    deleteButton.addEventListener('blur', () => {
+      deleteButton.dataset.armed = 'false';
+      deleteButton.textContent = 'Delete';
+    });
 
     buttonsEl.append(loadButton, deleteButton);
     li.append(nameEl, metaEl, buttonsEl);

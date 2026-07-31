@@ -20,94 +20,106 @@
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: data: ws://localhost:5273; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title>MoleQL</title>
+    <link rel="stylesheet" href="./styles/tokens.css" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div id="app" role="application" aria-label="MoleQL molecular playground">
-      <!-- Viewport: the 3D molecular structure display -->
-      <div id="viewport" role="region" aria-label="3D molecular viewer"></div>
+      <!--
+        Mode nav: one screen at a time. Three stage modes share the viewport
+        (View, Build, Analyze); the rest are full screens. Icons are inline SVG
+        so the renderer stays offline.
+      -->
+      <nav id="mode-nav" aria-label="Modes">
+        <div class="mode-nav-brand" aria-hidden="true">Mo</div>
 
-      <!-- Strip: always-on formula, name, warnings. Survives focus mode, so
-           the molecule on screen is never anonymous. -->
+        <button type="button" class="mode-tab" data-mode="view" aria-label="View mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+            <circle cx="12" cy="12" r="2.6" />
+          </svg>
+          <span>View</span>
+        </button>
+
+        <button type="button" class="mode-tab" data-mode="build" aria-label="Build mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.5 20 7v10l-8 4.5L4 17V7l8-4.5Z" />
+            <path d="M12 8.5v7M8.5 12h7" />
+          </svg>
+          <span>Build</span>
+        </button>
+
+        <button type="button" class="mode-tab" data-mode="analyze" aria-label="Analyze mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 20 12 4l8 16" />
+            <path d="M8.6 13.4a7 7 0 0 0 6.8 0" />
+          </svg>
+          <span>Analyze</span>
+        </button>
+
+        <button type="button" class="mode-tab" data-mode="search" aria-label="Search mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10.5" cy="10.5" r="6.5" />
+            <path d="m15.5 15.5 5 5" />
+          </svg>
+          <span>Search</span>
+        </button>
+
+        <button type="button" class="mode-tab" data-mode="library" aria-label="Library mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+            <path d="m3 13 9 5 9-5" />
+          </svg>
+          <span>Library</span>
+        </button>
+
+        <div class="mode-nav-spacer" aria-hidden="true"></div>
+
+        <button type="button" class="mode-tab" data-mode="settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+            <circle cx="16" cy="7" r="2" />
+            <circle cx="10" cy="17" r="2" />
+          </svg>
+          <span>Settings</span>
+        </button>
+
+        <button type="button" class="mode-tab" data-mode="help" aria-label="Help and about">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9.5 9.2a2.6 2.6 0 1 1 3.7 2.8c-.9.5-1.2 1-1.2 2" />
+            <path d="M12 17.2h.01" />
+          </svg>
+          <span>Help</span>
+        </button>
+      </nav>
+
+      <!-- Strip: always-on formula, name, warnings. Survives every mode and
+           focus mode, so the molecule on screen is never anonymous. -->
       <div id="strip" role="region" aria-live="polite" aria-label="Structure information"></div>
 
-      <!--
-        The rail. Four disclosures, only the first open by default: with all of
-        them expanded at once the periodic table — the thing the app is for —
-        was squeezed into a couple of rows at the top of a scroll.
-      -->
-      <div id="rail">
-        <section class="rail-section">
-          <h2 class="rail-heading">
-            <button
-              type="button"
-              class="rail-header"
-              data-section="palette"
-              aria-controls="palette"
-              aria-expanded="true"
-            >
-              <span class="rail-chevron" aria-hidden="true"></span>
-              Build
-            </button>
-          </h2>
-          <!-- Palette: periodic table element selector -->
-          <aside id="palette" role="region" aria-label="Element palette"></aside>
-        </section>
+      <!-- Stage: the 3D viewer plus whichever dock the stage mode needs. -->
+      <main id="stage">
+        <!-- Dock: mode-specific controls beside the viewport -->
+        <aside id="stage-dock">
+          <section id="dock-build" role="region" aria-label="Build tools" hidden>
+            <!-- Palette: periodic table element selector -->
+            <div id="palette" role="region" aria-label="Element palette"></div>
+          </section>
 
-        <section class="rail-section">
-          <h2 class="rail-heading">
-            <button
-              type="button"
-              class="rail-header"
-              data-section="settings"
-              aria-controls="settings"
-              aria-expanded="false"
-            >
-              <span class="rail-chevron" aria-hidden="true"></span>
-              Display
-            </button>
-          </h2>
-          <!-- Settings: auto-rotate, gestures, overlays, representation, presets -->
-          <section id="settings" role="region" aria-label="Display settings" hidden>
-            <div class="setting-group">
-              <label>
-                <input type="checkbox" id="autorotate-enabled" aria-label="Enable auto-rotate" />
-                <span>Auto-rotate</span>
-              </label>
-              <div class="setting-subgroup">
-                <label for="autorotate-speed">Speed:</label>
-                <input
-                  type="range"
-                  id="autorotate-speed"
-                  min="1"
-                  max="60"
-                  value="12"
-                  aria-label="Auto-rotate speed in degrees per second"
-                />
-                <span id="autorotate-speed-value">12</span>
-                <span>°/s</span>
-              </div>
-            </div>
-            <div class="setting-group">
-              <label>
-                <input type="checkbox" id="gesture-enabled" aria-label="Enable hand gestures" />
-                <span>Hand gestures</span>
-              </label>
-            </div>
-            <div class="setting-group">
-              <label>
+          <section id="dock-analyze" role="region" aria-label="Analysis" hidden>
+            <div class="dock-group" id="stereo-section"></div>
+            <div class="dock-group">
+              <h2 class="dock-heading">Overlays</h2>
+              <label class="setting-label">
                 <input type="checkbox" id="overlay-bond-angles" aria-label="Show bond angles" />
                 <span>Bond angles</span>
               </label>
-            </div>
-            <div class="setting-group">
-              <label>
+              <label class="setting-label">
                 <input type="checkbox" id="overlay-vsepr" aria-label="Show VSEPR shapes" />
                 <span>VSEPR shapes</span>
               </label>
-            </div>
-            <div class="setting-group">
-              <label>
+              <label class="setting-label">
                 <input
                   type="checkbox"
                   id="overlay-lone-pairs"
@@ -116,63 +128,114 @@
                 <span>Electron pairs</span>
               </label>
             </div>
-            <div class="setting-group">
-              <label for="representation-select">Display style:</label>
-              <select id="representation-select" aria-label="Molecular representation">
-                <option value="ball-and-stick">Ball and stick</option>
-                <option value="space-filling">Space filling</option>
-                <option value="wireframe">Wireframe</option>
-              </select>
-            </div>
           </section>
-        </section>
+        </aside>
 
-        <section class="rail-section">
-          <h2 class="rail-heading">
-            <button
-              type="button"
-              class="rail-header"
-              data-section="library"
-              aria-controls="library"
-              aria-expanded="false"
-            >
-              <span class="rail-chevron" aria-hidden="true"></span>
-              Library
-            </button>
-          </h2>
-          <!-- Library panel -->
-          <section id="library" role="region" aria-label="Molecule library" hidden></section>
-        </section>
+        <!-- Viewport: the 3D molecular structure display. Permanently mounted:
+             NGL owns a WebGL context that must not be torn down on mode switch. -->
+        <div id="viewport" role="region" aria-label="3D molecular viewer"></div>
 
-        <section class="rail-section">
-          <h2 class="rail-heading">
-            <button
-              type="button"
-              class="rail-header"
-              data-section="formula"
-              aria-controls="formula-search"
-              aria-expanded="false"
-            >
-              <span class="rail-chevron" aria-hidden="true"></span>
-              Formula search
-            </button>
-          </h2>
-          <!-- Formula search -->
-          <section id="formula-search" role="region" aria-label="Formula search" hidden></section>
-        </section>
-      </div>
+        <!-- Pinned properties: the user's own heads-up display -->
+        <div id="pinned-hud" role="region" aria-label="Pinned properties" hidden></div>
 
-      <div id="rail-actions">
-        <button id="panel-toggle" aria-controls="panel" aria-expanded="false">Properties</button>
-        <button
-          id="focus-toggle"
-          type="button"
-          aria-pressed="false"
-          title="Hide everything but the molecule (F)"
-        >
-          Focus
-        </button>
-      </div>
+        <!-- Floating actions over the stage -->
+        <div id="stage-actions">
+          <button id="panel-toggle" aria-controls="panel" aria-expanded="false">Properties</button>
+          <button
+            id="focus-toggle"
+            type="button"
+            aria-pressed="false"
+            title="Hide everything but the molecule (F)"
+          >
+            Focus
+          </button>
+        </div>
+      </main>
+
+      <!-- Full screens: exactly one visible at a time, in the stage's cell. -->
+      <section id="screen-search" class="screen" role="region" aria-label="Formula search" hidden>
+        <header class="screen-header">
+          <h1>Search</h1>
+          <p class="screen-subtitle">Find compounds by molecular formula and switch between isomers</p>
+        </header>
+        <div id="formula-search"></div>
+      </section>
+
+      <section id="screen-library" class="screen" role="region" aria-label="Molecule library" hidden>
+        <header class="screen-header">
+          <h1>Library</h1>
+          <p class="screen-subtitle">Your saved molecules, stored on this machine</p>
+        </header>
+        <div id="library"></div>
+      </section>
+
+      <section id="screen-settings" class="screen" role="region" aria-label="Settings" hidden>
+        <header class="screen-header">
+          <h1>Settings</h1>
+        </header>
+        <div id="settings">
+          <div class="setting-group">
+            <h2 class="settings-section-title">Motion</h2>
+            <label class="setting-label">
+              <input type="checkbox" id="autorotate-enabled" aria-label="Enable auto-rotate" />
+              <span>Auto-rotate when idle</span>
+            </label>
+            <div class="setting-subgroup">
+              <label for="autorotate-speed">Speed:</label>
+              <input
+                type="range"
+                id="autorotate-speed"
+                min="1"
+                max="60"
+                value="12"
+                aria-label="Auto-rotate speed in degrees per second"
+              />
+              <span id="autorotate-speed-value">12</span>
+              <span>°/s</span>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <h2 class="settings-section-title">Hand gestures</h2>
+            <label class="setting-label">
+              <input type="checkbox" id="gesture-enabled" aria-label="Enable hand gestures" />
+              <span>Control the camera with hand gestures</span>
+            </label>
+            <p class="setting-note">
+              Video is processed entirely on this machine. Camera frames never
+              leave your computer, and nothing is uploaded.
+            </p>
+            <label class="setting-label">
+              <input
+                type="checkbox"
+                id="gesture-telemetry"
+                aria-label="Show gesture performance telemetry"
+              />
+              <span>Show performance telemetry (fps, latency)</span>
+            </label>
+          </div>
+
+          <div class="setting-group">
+            <h2 class="settings-section-title">Display</h2>
+            <label for="representation-select">Display style:</label>
+            <select id="representation-select" aria-label="Molecular representation">
+              <option value="ball-and-stick">Ball and stick</option>
+              <option value="space-filling">Space filling</option>
+              <option value="wireframe">Wireframe</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <section id="screen-help" class="screen" role="region" aria-label="Help and about" hidden>
+        <header class="screen-header">
+          <h1>Help</h1>
+        </header>
+        <div id="help-content"></div>
+      </section>
+
+      <!-- Welcome: first-run onramp overlay. Any choice dismisses it for good. -->
+      <div id="welcome" role="region" aria-label="Welcome" hidden></div>
 
       <!-- Panel: slide-over detail view -->
       <div id="panel" role="region" aria-label="Property panel" hidden></div>
@@ -181,6 +244,9 @@
       <button id="focus-exit" type="button" hidden title="Leave focus mode (Escape)">
         Exit focus
       </button>
+
+      <!-- Gesture onboarding: stepped tutorial card, camera stays visible -->
+      <div id="gesture-onboarding" hidden></div>
 
       <!-- Camera preview: gesture layer webcam -->
       <div id="camera-preview" role="region" aria-label="Camera preview for hand tracking" hidden>
