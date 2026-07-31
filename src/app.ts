@@ -260,13 +260,10 @@ export class MoleculeController {
       return;
     }
 
-    // Bond angles are measured off a conformer, so they need the solved
-    // geometry rather than the graph the user drew. VSEPR is connectivity-only
-    // and takes whichever form is current.
-    const input =
-      kind === 'bondAngles' && entry?.conformer
-        ? { molblock: entry.conformer.molblock, addHs: false }
-        : this.currentInput();
+    // Both overlays answer with atom indices, so both are asked about the
+    // geometry on screen. Bond angles additionally *require* a conformer —
+    // they are measured, never embedded.
+    const input = this.geometryInput();
 
     const generation = this.generation;
     const pending =
@@ -362,7 +359,7 @@ export class MoleculeController {
       return;
     }
     const generation = this.generation;
-    void this.ports.chem.stereo(this.currentInput()).then((result) => {
+    void this.ports.chem.stereo(this.geometryInput()).then((result) => {
       if (generation !== this.generation) return;
       if (!result.ok) {
         // A failed analysis is shown as a failure, and the latch clears so a
@@ -407,6 +404,25 @@ export class MoleculeController {
       descriptors: this.descriptors,
       pinned: this.pinned,
     };
+  }
+
+  /**
+   * The structure to ask about when the answer comes back as atom indices.
+   *
+   * VSEPR centres and chiral centres are positions in an atom list, and the
+   * only atom list the user can see is the conformer the viewer drew. A preset
+   * loads from its own SMILES while `currentInput` prefers RDKit's canonical
+   * one, and those two orderings are not the same: asking with the canonical
+   * form returned indices that, read against the drawn molecule, put glucose's
+   * chiral centres on three of its oxygens. So indexed questions are asked
+   * about the drawn geometry, and fall back to the canonical form only when
+   * nothing has been solved yet.
+   */
+  private geometryInput(): StructureInput {
+    const key = this.analysis?.canonicalSmiles;
+    const conformer = key ? this.cache.get(key)?.conformer : undefined;
+    if (conformer) return { molblock: conformer.molblock, addHs: false };
+    return this.currentInput();
   }
 
   private currentInput(): StructureInput {
