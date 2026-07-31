@@ -995,13 +995,30 @@ body.focus-mode #pinned-hud:not([hidden]) {
 
 /* ---------- Toasts: never steal clicks ---------- */
 
+/*
+ * Bottom left, past the nav rail.
+ *
+ * The right-hand edge is fully spoken for — stage actions and the gesture
+ * badge at the top, the camera preview at the bottom — so toasts stacked there
+ * sat on top of whatever screen was open and hid the controls underneath them.
+ * This is the one corner nothing else claims. `column-reverse` grows the stack
+ * upward from the bottom edge rather than down off the screen.
+ */
 #toast {
   position: fixed;
-  bottom: 240px;
-  right: var(--space-4);
-  max-width: 320px;
+  bottom: var(--space-4);
+  left: calc(var(--nav-width) + var(--space-4));
+  display: flex;
+  flex-direction: column-reverse;
+  gap: var(--space-2);
+  max-width: 360px;
   z-index: 102;
   pointer-events: none;
+}
+
+/* Focus mode hides the nav rail, so the offset it allowed for goes too. */
+body.focus-mode #toast {
+  left: var(--space-4);
 }
 
 .toast-item {
@@ -1009,7 +1026,7 @@ body.focus-mode #pinned-hud:not([hidden]) {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   padding: var(--space-3);
-  margin-bottom: var(--space-2);
+  /* Spacing is the container's `gap` now; a margin would double it. */
   font-size: var(--text-sm);
   animation: slideIn 200ms ease;
   pointer-events: auto;
@@ -1034,7 +1051,9 @@ body.focus-mode #pinned-hud:not([hidden]) {
 @keyframes slideIn {
   from {
     opacity: 0;
-    transform: translateX(20px);
+    /* Negative now that the stack lives on the left: a toast should enter from
+       the edge it is anchored to, not fly across from the far side. */
+    transform: translateX(-20px);
   }
   to {
     opacity: 1;

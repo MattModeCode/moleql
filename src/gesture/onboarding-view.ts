@@ -7,7 +7,8 @@
  * a locked tour is the anti-pattern every onboarding guideline warns about.
  *
  * Detection feedback is real: main.ts feeds `notePose`, and a step shows its
- * checkmark only when the classifier actually reported that pose.
+ * checkmark only when the classifier reports that step's own pose while that
+ * step is the one on screen.
  */
 
 import type { Pose } from './classifier';
@@ -42,11 +43,25 @@ export class GestureOnboarding {
     return !this.container.hidden;
   }
 
-  /** Live detection feed. Marks the pose's step as achieved wherever it is. */
+  /**
+   * Live detection feed. Only the pose the current step is asking for counts,
+   * and only while it is asking.
+   *
+   * Crediting any pose the classifier happened to see made the tutorial lie.
+   * The camera is already live behind the privacy notice, so a hand in frame
+   * pre-ticked the fist step before the user reached it — and opening a fist
+   * passes through a shape the classifier reads as a pinch, which pre-ticked
+   * the pinch step on the way out of the one before it. Either way the user
+   * arrived at "Try it now" already congratulated for something they had not
+   * done.
+   */
   notePose(pose: Pose | null): void {
-    if (!pose || this.container.hidden || this.detected.has(pose)) return;
+    if (!pose || this.container.hidden) return;
+    const asked = ONBOARDING_STEPS[this.step]?.pose;
+    if (!asked || asked !== pose) return;
+    if (this.detected.has(pose)) return;
     this.detected.add(pose);
-    this.render();
+    this.render({ focus: false });
   }
 
   private finish(): void {
@@ -54,7 +69,12 @@ export class GestureOnboarding {
     this.handlers.onFinish();
   }
 
-  private render(): void {
+  /**
+   * `focus` is false when a detection triggered the redraw: the user is
+   * holding a gesture in mid-air, and yanking focus to a button under their
+   * hand is not what "nicely done" should do.
+   */
+  private render({ focus = true }: { focus?: boolean } = {}): void {
     const current = ONBOARDING_STEPS[this.step];
     if (!current) {
       this.finish();
@@ -130,6 +150,6 @@ export class GestureOnboarding {
 
     card.append(actions);
     this.container.append(card);
-    next.focus();
+    if (focus) next.focus();
   }
 }
