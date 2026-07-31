@@ -15,3 +15,7 @@ coverage/
 # (`npm run copy:wasm`). Both run from postinstall.
 assets/
 models/
+
+# Packaging output
+release/
+dist-sidecar/
