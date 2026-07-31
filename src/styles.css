@@ -813,10 +813,19 @@ body.focus-mode #stage-actions {
   transform: scaleX(-1);
 }
 
+/*
+ * Bottom left, with the toasts.
+ *
+ * The badge used to sit under the stage actions on the right, where it covered
+ * the screen content and competed with the camera preview below it. The left
+ * edge is quiet, and it puts the running commentary — "No hand in view",
+ * "Pinch — panning" — next to nothing it can obscure.
+ */
 #gesture-hud {
   position: fixed;
-  top: 60px;
-  right: var(--space-4);
+  bottom: var(--space-4);
+  left: calc(var(--nav-width) + var(--space-4));
+  max-width: 360px;
   padding: var(--space-2) var(--space-3);
   background: color-mix(in srgb, var(--bg-raised) 92%, transparent);
   border: 1px solid var(--border-strong);
@@ -996,13 +1005,12 @@ body.focus-mode #pinned-hud:not([hidden]) {
 /* ---------- Toasts: never steal clicks ---------- */
 
 /*
- * Bottom left, past the nav rail.
+ * Bottom left, above the gesture badge.
  *
- * The right-hand edge is fully spoken for — stage actions and the gesture
- * badge at the top, the camera preview at the bottom — so toasts stacked there
- * sat on top of whatever screen was open and hid the controls underneath them.
- * This is the one corner nothing else claims. `column-reverse` grows the stack
- * upward from the bottom edge rather than down off the screen.
+ * The right-hand edge is fully spoken for — stage actions at the top, the
+ * camera preview at the bottom — so toasts stacked there sat on top of
+ * whatever screen was open. `column-reverse` grows the stack upward from the
+ * bottom edge rather than down off the screen.
  */
 #toast {
   position: fixed;
@@ -1016,8 +1024,19 @@ body.focus-mode #pinned-hud:not([hidden]) {
   pointer-events: none;
 }
 
+/*
+ * The badge shares this corner and is the one that must never be covered — it
+ * is the answer to "does it see me?". So the toasts sit above it, and only
+ * while it is actually on screen. `#toast` follows `#gesture-hud` in the
+ * document, which is what makes the sibling selector reach it.
+ */
+#gesture-hud:not([hidden]) ~ #toast {
+  bottom: calc(var(--space-4) * 2 + 34px);
+}
+
 /* Focus mode hides the nav rail, so the offset it allowed for goes too. */
-body.focus-mode #toast {
+body.focus-mode #toast,
+body.focus-mode #gesture-hud {
   left: var(--space-4);
 }
 
