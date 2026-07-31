@@ -4,6 +4,7 @@ import {
   MODE_IDS,
   DEFAULT_MODE,
   isStageMode,
+  isEditMode,
   type ModeState,
 } from '../src/shell/mode-state';
 
@@ -60,6 +61,26 @@ describe('Modes', () => {
     expect(isStageMode('library')).toBe(false);
     expect(isStageMode('settings')).toBe(false);
     expect(isStageMode('help')).toBe(false);
+  });
+
+  it('allows structural edits only in build mode', () => {
+    // View and Analyze put the same viewport on screen as Build does, so
+    // without this distinction a click meant to inspect a molecule silently
+    // rebuilds it.
+    expect(isEditMode('build')).toBe(true);
+    expect(isEditMode('view')).toBe(false);
+    expect(isEditMode('analyze')).toBe(false);
+    expect(isEditMode('search')).toBe(false);
+    expect(isEditMode('library')).toBe(false);
+    expect(isEditMode('settings')).toBe(false);
+    expect(isEditMode('help')).toBe(false);
+  });
+
+  it('keeps every edit mode a stage mode', () => {
+    // Editing without the viewport on screen would be editing blind.
+    for (const mode of MODE_IDS) {
+      if (isEditMode(mode)) expect(isStageMode(mode)).toBe(true);
+    }
   });
 
   it('lists every mode exactly once', () => {

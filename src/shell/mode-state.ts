@@ -28,10 +28,24 @@ export const MODE_IDS: readonly ModeId[] = [
 /** Modes where the 3D viewport is on screen. The rest are full screens. */
 const STAGE_MODES: ReadonlySet<ModeId> = new Set(['view', 'build', 'analyze']);
 
+/**
+ * Modes where the molecule may be changed.
+ *
+ * Three modes share one viewport, so a click on an atom is ambiguous unless the
+ * mode disambiguates it. Without this, inspecting a molecule in View mode
+ * silently rebuilt it: the place tool stayed armed, and every click bonded a
+ * fresh carbon onto whatever the user was looking at.
+ */
+const EDIT_MODES: ReadonlySet<ModeId> = new Set(['build']);
+
 export const DEFAULT_MODE: ModeId = 'view';
 
 export function isStageMode(mode: ModeId): boolean {
   return STAGE_MODES.has(mode);
+}
+
+export function isEditMode(mode: ModeId): boolean {
+  return EDIT_MODES.has(mode);
 }
 
 export interface ModeState {

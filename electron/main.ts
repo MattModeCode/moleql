@@ -14,6 +14,7 @@ import {
   type Conformer,
   type ComputedDescriptors,
   type FormulaResults,
+  type NameResults,
   type Identity,
   type LibraryEntry,
   type Predictions,
@@ -482,6 +483,24 @@ function setupIPC(): void {
     },
   );
 
+  ipcMain.handle(
+    'searchName',
+    async (
+      _event: IpcMainInvokeEvent,
+      name: unknown,
+      cap: unknown,
+    ): Promise<Result<NameResults>> => {
+      if (!formulaSearch) return err('Compound search not initialized');
+
+      if (typeof name !== 'string') return err('Name must be a string');
+      if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > MAX_FORMULA_CAP) {
+        return err(`Cap must be a whole number between 1 and ${MAX_FORMULA_CAP}`);
+      }
+
+      return formulaSearch.searchName(name, cap);
+    },
+  );
+
   ipcMain.handle('library:list', async (): Promise<Result<readonly LibraryEntry[]>> => {
     if (!library) return err('Library not initialized');
     return library.list();
@@ -489,13 +508,21 @@ function setupIPC(): void {
 
   ipcMain.handle(
     'library:save',
-    async (_event: IpcMainInvokeEvent, name: unknown, graph: unknown): Promise<Result<void>> => {
+    async (
+      _event: IpcMainInvokeEvent,
+      name: unknown,
+      graph: unknown,
+      canonicalSmiles: unknown,
+    ): Promise<Result<void>> => {
       if (!library) return err('Library not initialized');
       if (typeof name !== 'string') return err('Name must be a string');
       if (graph === null || typeof graph !== 'object') return err('Graph must be an object');
+      if (canonicalSmiles != null && typeof canonicalSmiles !== 'string') {
+        return err('Canonical SMILES must be a string');
+      }
       // The library validates the graph's contents itself; a save file is
       // untrusted input the moment it reaches disk.
-      return library.save(name, graph as StoredGraph);
+      return library.save(name, graph as StoredGraph, canonicalSmiles ?? null);
     },
   );
 
@@ -537,6 +564,16 @@ function setupIPC(): void {
       }
     },
   );
+
+  ipcMain.handle('prefs:clear', async (): Promise<void> => {
+    if (!prefs) throw new Error('Prefs not initialized');
+
+    try {
+      prefs.clear();
+    } catch (cause) {
+      throw new Error(cause instanceof Error ? cause.message : String(cause));
+    }
+  });
 }
 
 async function initializeSidecar(): Promise<void> {

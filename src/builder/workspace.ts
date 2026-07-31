@@ -59,6 +59,31 @@ export type WorkspaceAction =
 /** Maximum undo stack size. */
 const MAX_UNDO_DEPTH = 50;
 
+/**
+ * Actions that leave the molecule exactly as they found it.
+ *
+ * Everything else can change the graph, so the shell may only dispatch it while
+ * the user is in a mode that admits to editing. Stated as the *inert* list on
+ * purpose: a new action added to the union is structural until someone decides
+ * otherwise, which is the safe direction for a rule that protects the user's
+ * work.
+ */
+const INERT_ACTIONS: ReadonlySet<WorkspaceAction['type']> = new Set([
+  'arm-element',
+  'set-tool',
+  'set-bond-order',
+]);
+
+/**
+ * Whether an action can change the molecule.
+ *
+ * Lives beside the reducer rather than in the entry point because it is a fact
+ * about the action union, not about the shell that happens to guard it.
+ */
+export function isStructuralAction(action: WorkspaceAction): boolean {
+  return !INERT_ACTIONS.has(action.type);
+}
+
 /** Create an initial workspace state. */
 export function initialWorkspace(): WorkspaceState {
   return {

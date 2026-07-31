@@ -89,6 +89,27 @@ export class Prefs {
   }
 
   /**
+   * Drops every preference. Backs the Settings screen's reset button.
+   *
+   * Writes through the same atomic path as `set`, because a reset that only
+   * emptied memory would reappear on the next launch. Saved molecules live in
+   * their own file and are deliberately not touched: "reset settings" is not
+   * "delete my work".
+   */
+  clear(): void {
+    const previous = this.data;
+    this.data = {};
+    try {
+      this.write(JSON.stringify(this.data));
+    } catch (cause) {
+      // Keep memory and disk agreeing: a failed write must not leave the
+      // session believing it has been reset.
+      this.data = previous;
+      throw cause;
+    }
+  }
+
+  /**
    * Write to a temp file, then rename over the real one.
    *
    * The rename is the whole point: it is atomic on POSIX, so a crash can leave

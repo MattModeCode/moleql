@@ -10,7 +10,14 @@
  * SMILES) — no structures are downloaded, ever.
  */
 
-import { err, ok, type FormulaHit, type FormulaResults, type Result } from '../src/shared/protocol';
+import {
+  err,
+  ok,
+  type FormulaHit,
+  type FormulaResults,
+  type NameResults,
+  type Result,
+} from '../src/shared/protocol';
 
 const BASE = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug';
 /** 5 req/s is the published ceiling; 220 ms of spacing keeps us under it. */
@@ -19,6 +26,8 @@ const POLL_INTERVAL_MS = 500;
 const POLL_TIMEOUT_MS = 10_000;
 const FETCH_TIMEOUT_MS = 8_000;
 const MAX_FORMULA_LENGTH = 200;
+/** Long enough for a full IUPAC name, short enough to stay a bound. */
+const MAX_NAME_LENGTH = 300;
 const CACHE_LIMIT = 200;
 
 /**
@@ -95,6 +104,12 @@ const numeric = (value: string | number | undefined): number | null => {
  */
 export class FormulaSearch {
   private readonly cache = new Map<string, FormulaResults>();
+  /**
+   * Name searches are cached separately, because "C8H10N4O2" is a legal thing
+   * to type into either box and the two endpoints answer different questions.
+   * One cache keyed on the bare string would serve the wrong answer.
+   */
+  private readonly nameCache = new Map<string, NameResults>();
   private readonly limiter = new RateLimiter();
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -162,6 +177,89 @@ export class FormulaSearch {
     };
     this.rememberResult(key, result);
     return ok(result);
+  }
+
+  /**
+   * Search for a compound by name and return a capped result set.
+   *
+   * Same two phases as a formula search — resolve to CIDs, then batch-fetch
+   * properties for the capped subset — against the `name` endpoint instead of
+   * `fastformula`. A name PubChem does not know answers 404, which is an empty
+   * result rather than a failure: not finding a compound is a normal outcome of
+   * typing into a search box.
+   */
+  async searchName(name: string, cap: number): Promise<Result<NameResults>> {
+    if (typeof name !== 'string' || name.trim() === '') {
+      return err('enter a compound name to search for');
+    }
+    if (name.length > MAX_NAME_LENGTH) {
+      return err(`name exceeds ${MAX_NAME_LENGTH} characters`);
+    }
+    if (!Number.isInteger(cap) || cap <= 0 || cap > 10_000) {
+      return err('cap must be a positive integer up to 10,000');
+    }
+
+    const key = name.trim();
+    const cached = this.nameCache.get(key);
+    if (cached) return ok(cached);
+
+    const cidResult = await this.getCidsByName(key);
+    if (!cidResult.ok) return cidResult;
+
+    const { cids, total } = cidResult.value;
+    if (cids.length === 0) {
+      const empty: NameResults = { query: key, hits: Object.freeze([]), total: 0, cap };
+      this.rememberName(key, empty);
+      return ok(empty);
+    }
+
+    const propsResult = await this.fetchProperties(cids.slice(0, cap));
+    if (!propsResult.ok) return propsResult;
+
+    const result: NameResults = {
+      query: key,
+      hits: Object.freeze(propsResult.value),
+      total,
+      cap,
+    };
+    this.rememberName(key, result);
+    return ok(result);
+  }
+
+  /**
+   * Resolve a name to CIDs.
+   *
+   * No ListKey path here: the name endpoint answers synchronously, unlike
+   * fastformula, which can hand back a job to poll.
+   */
+  private async getCidsByName(name: string): Promise<Result<{ cids: number[]; total: number }>> {
+    return this.limiter.run(async () => {
+      // Compound names contain spaces, commas, brackets and primes — all of
+      // which are malformed in a REST path if passed through raw.
+      const url = `${BASE}/compound/name/${encodeURIComponent(name)}/cids/JSON`;
+      const response = await this.send(url);
+      if (!response.ok) return response;
+
+      const payload = response.value as FastformulaResponse | null;
+      // A 404 arrives as null: PubChem simply does not know the name.
+      if (!payload) return ok({ cids: [], total: 0 });
+
+      if (payload.Fault && payload.Fault.length > 0) {
+        const message = payload.Fault[0]?.Message ?? 'unknown error';
+        return err(`PubChem error: ${message}`);
+      }
+
+      const found = payload.IdentifierList?.CID ?? [];
+      return ok({ cids: [...found], total: found.length });
+    });
+  }
+
+  private rememberName(name: string, result: NameResults): void {
+    if (this.nameCache.size >= CACHE_LIMIT) {
+      const oldest = this.nameCache.keys().next();
+      if (!oldest.done) this.nameCache.delete(oldest.value);
+    }
+    this.nameCache.set(name, result);
   }
 
   /**

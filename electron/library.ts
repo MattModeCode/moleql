@@ -29,6 +29,8 @@ import {
 const MOLECULES_DIR = 'molecules';
 const MAX_FILENAME_LENGTH = 128;
 const MAX_PAYLOAD_KB = 512;
+/** Ample for anything the app can put on the stage, but still a bound. */
+const MAX_SMILES_LENGTH = 400;
 
 /**
  * Locally persists molecular graphs under a userDataDir/molecules/ directory.
@@ -74,6 +76,9 @@ export class Library {
             name: saved.name,
             savedAt: saved.savedAt,
             atomCount: saved.graph.atoms.length,
+            // Carried into the list so the library screen can tell a built
+            // molecule from a saved compound without opening every file.
+            canonicalSmiles: saved.canonicalSmiles ?? null,
           });
         } catch (cause) {
           // A single corrupt file must not make the whole library unreadable.
@@ -93,10 +98,38 @@ export class Library {
    * Save a new molecule or overwrite an existing one.
    * The name is sanitized; an unsafe name returns an error, not a surprise file.
    */
-  async save(name: string, graph: StoredGraph): Promise<Result<void>> {
+  async save(
+    name: string,
+    graph: StoredGraph,
+    canonicalSmiles?: string | null,
+  ): Promise<Result<void>> {
     // Sanitize the filename: no path separators, no traversal, length-capped
     const sanitized = this.sanitizeName(name);
     if (!sanitized.ok) return sanitized;
+
+    // Untrusted at this boundary like everything else that crosses it.
+    if (canonicalSmiles != null) {
+      if (typeof canonicalSmiles !== 'string') {
+        return err('canonical SMILES must be a string');
+      }
+      if (canonicalSmiles.length > MAX_SMILES_LENGTH) {
+        return err(`canonical SMILES exceeds ${MAX_SMILES_LENGTH} characters`);
+      }
+    }
+
+    // The graph arrives across an IPC boundary, so its shape is a claim rather
+    // than a fact. This check has to come before the emptiness test below,
+    // which is the first code here ever to read into it.
+    if (graph === null || typeof graph !== 'object' || !Array.isArray(graph.atoms)) {
+      return err('molecule has no atom list');
+    }
+
+    // An entry with no atoms and no SMILES could never be reloaded, so writing
+    // it would only produce a library row that opens onto nothing.
+    const smiles = typeof canonicalSmiles === 'string' ? canonicalSmiles.trim() : '';
+    if (graph.atoms.length === 0 && smiles === '') {
+      return err('nothing to save — the stage is empty');
+    }
 
     const filename = `${sanitized.value}.json`;
     const filePath = join(this.moleculesPath, filename);
@@ -107,10 +140,13 @@ export class Library {
     }
 
     const saved: SavedMolecule = {
-      version: 1,
+      version: 2,
       name,
       savedAt: Date.now(),
       graph,
+      // Omitted rather than written as null for a built molecule, so a file
+      // says only what is true of it.
+      ...(smiles === '' ? {} : { canonicalSmiles: smiles }),
     };
 
     const serialized = JSON.stringify(saved);
@@ -208,8 +244,9 @@ export class Library {
 
     const obj = parsed as Record<string, unknown>;
 
-    // Check version and basic fields
-    if (obj.version !== 1) return null;
+    // Version 1 predates SMILES-only saves and is still perfectly readable.
+    // Rejecting it would hide somebody's existing library behind a format bump.
+    if (obj.version !== 1 && obj.version !== 2) return null;
     if (typeof obj.name !== 'string' || obj.name.trim() === '') return null;
     if (typeof obj.savedAt !== 'number' || !Number.isFinite(obj.savedAt)) return null;
 
@@ -217,11 +254,20 @@ export class Library {
     const graphResult = this.validateStoredGraph(obj.graph);
     if (!graphResult) return null;
 
+    // A hand-edited file could carry anything here, and a bad value must not
+    // become a structure request later.
+    const smiles = obj.canonicalSmiles;
+    const validSmiles =
+      typeof smiles === 'string' && smiles.trim() !== '' && smiles.length <= MAX_SMILES_LENGTH
+        ? smiles.trim()
+        : null;
+
     return {
-      version: 1,
+      version: obj.version as 1 | 2,
       name: obj.name as string,
       savedAt: obj.savedAt as number,
       graph: graphResult,
+      canonicalSmiles: validSmiles,
     };
   }
 

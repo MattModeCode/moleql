@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Library } from '../electron/library';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { StoredGraph } from '../src/shared/protocol';
@@ -31,6 +31,105 @@ describe('Library', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  describe('compounds loaded rather than built', () => {
+    // A preset or a search result arrives as a SMILES with no builder graph
+    // behind it. Version 1 could only store a graph, so the library silently
+    // refused to save most of what the app can put on screen.
+    const emptyGraph: StoredGraph = { atoms: [], bonds: [], seq: 0 };
+    const caffeine = 'CN1C=NC2=C1C(=O)N(C)C(=O)N2C';
+
+    it('should round-trip a molecule saved from its SMILES', async () => {
+      const saved = await library.save('caffeine', emptyGraph, caffeine);
+      expect(saved.ok).toBe(true);
+
+      const loaded = await library.load('caffeine');
+
+      expect(loaded.ok).toBe(true);
+      if (!loaded.ok) return;
+      expect(loaded.value.canonicalSmiles).toBe(caffeine);
+      expect(loaded.value.version).toBe(2);
+    });
+
+    it('should carry the SMILES into the list, so entries can be reloaded', async () => {
+      await library.save('caffeine', emptyGraph, caffeine);
+
+      const listed = await library.list();
+
+      expect(listed.ok).toBe(true);
+      if (!listed.ok) return;
+      expect(listed.value[0]?.canonicalSmiles).toBe(caffeine);
+    });
+
+    it('should leave built molecules without a SMILES', async () => {
+      await library.save('built', testGraph);
+
+      const loaded = await library.load('built');
+
+      expect(loaded.ok).toBe(true);
+      if (!loaded.ok) return;
+      expect(loaded.value.canonicalSmiles ?? null).toBeNull();
+      expect(loaded.value.graph.atoms).toHaveLength(3);
+    });
+
+    it('should still load a version 1 file written before this existed', async () => {
+      // Someone's saved work must survive the format change; a stricter
+      // validator would have quietly hidden their whole library.
+      await library.save('legacy', testGraph);
+      const path = join(tempDir, 'molecules', 'legacy.json');
+      const asV1 = { ...JSON.parse(readFileSync(path, 'utf8')), version: 1 };
+      delete asV1.canonicalSmiles;
+      writeFileSync(path, JSON.stringify(asV1));
+
+      const loaded = await library.load('legacy');
+
+      expect(loaded.ok).toBe(true);
+      if (!loaded.ok) return;
+      expect(loaded.value.version).toBe(1);
+      expect(loaded.value.canonicalSmiles ?? null).toBeNull();
+      expect(loaded.value.graph.atoms).toHaveLength(3);
+    });
+
+    it('should reject a SMILES that is not a string', async () => {
+      const result = await library.save(
+        'bogus',
+        emptyGraph,
+        { evil: true } as unknown as string,
+      );
+
+      expect(result.ok).toBe(false);
+    });
+
+    it('should reject an absurdly long SMILES', async () => {
+      const result = await library.save('bogus', emptyGraph, 'C'.repeat(5000));
+
+      expect(result.ok).toBe(false);
+    });
+
+    it('should refuse a graph with no atom list rather than throwing', async () => {
+      // The graph crosses an IPC boundary, so its shape is a claim. Anything
+      // running in the renderer can call library.save with whatever it likes.
+      const result = await library.save(
+        'malformed',
+        {} as unknown as StoredGraph,
+        caffeine,
+      );
+
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toMatch(/atom list/i);
+    });
+
+    it('should refuse a save with neither atoms nor a SMILES', async () => {
+      // Nothing to reload later. Storing it would create an entry that can
+      // never be opened.
+      const result = await library.save('nothing', emptyGraph);
+
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toMatch(/empty|nothing/i);
+    });
+  });
+
   it('should save and load a molecule round-trip', async () => {
     const saveResult = await library.save('water', testGraph);
     expect(saveResult.ok).toBe(true);
@@ -40,7 +139,8 @@ describe('Library', () => {
     if (!loadResult.ok) throw new Error('load failed');
 
     expect(loadResult.value.name).toBe('water');
-    expect(loadResult.value.version).toBe(1);
+    // New saves are version 2; version 1 files still load, covered above.
+    expect(loadResult.value.version).toBe(2);
     expect(loadResult.value.graph.atoms).toHaveLength(3);
     expect(loadResult.value.graph.bonds).toHaveLength(2);
     expect(loadResult.value.graph.atoms[0]).toEqual(testGraph.atoms[0]);

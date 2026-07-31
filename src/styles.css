@@ -156,6 +156,16 @@ body {
   background: var(--bg-stage);
 }
 
+/*
+ * An author `display` beats the `hidden` attribute's UA rule, so without this
+ * the stage stayed on screen in every screen mode — sharing one grid cell with
+ * the screen and painting over it. Search, Library, Settings and Help were all
+ * rendering correctly and were simply invisible underneath the viewport.
+ */
+#stage[hidden] {
+  display: none;
+}
+
 #viewport {
   flex: 1;
   min-width: 0;
@@ -1542,6 +1552,442 @@ body.focus-mode #pinned-hud:not([hidden]) {
 }
 
 /* ---------- Responsive: single column on small screens ---------- */
+
+/* ---------- Gesture toggle: the affordance the feature never had ---------- */
+
+#stage-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#gesture-toggle svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+/* Starting is the only state that disables it; a refusal stays clickable. */
+#gesture-toggle:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* ---------- Search screen ---------- */
+
+/* Wider than the reading column: these two screens are grids, not prose. The
+   header widens with the body so their left edges line up. */
+#screen-search > div,
+#screen-library > div,
+#screen-search .screen-header,
+#screen-library .screen-header {
+  max-width: 1080px;
+}
+
+.search-tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--space-4);
+}
+
+.search-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-md);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--ease-fast), border-color var(--ease-fast);
+}
+
+.search-tab:hover {
+  color: var(--text);
+}
+
+.search-tab[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.search-panel[hidden] {
+  display: none;
+}
+
+.search-panel-hint {
+  margin: 0 0 var(--space-3);
+  color: var(--text-dim);
+  font-size: var(--text-md);
+  max-width: 62ch;
+}
+
+.search-input-group {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+}
+
+.search-input::placeholder {
+  color: var(--text-faint);
+}
+
+.search-input:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: -1px;
+  border-color: var(--accent-strong);
+}
+
+.search-button {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--radius);
+  color: var(--accent);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-md);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.search-button:hover:not(:disabled) {
+  background: var(--accent-ring);
+  color: var(--bg-app);
+}
+
+.search-button:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+
+.search-status {
+  margin: 0 0 var(--space-3);
+  min-height: 1.2em;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.search-empty {
+  color: var(--text-dim);
+  font-size: var(--text-md);
+  padding: var(--space-4) 0;
+}
+
+.search-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.search-hit-button {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: var(--space-3);
+  cursor: pointer;
+  transition: background-color var(--ease-fast), border-color var(--ease-fast);
+}
+
+.search-hit-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.search-hit-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.search-hit-title {
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+
+.search-hit-meta {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+}
+
+/* Preset browser: a hundred compounds, so cards rather than rows */
+.preset-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-2);
+}
+
+.preset-card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: var(--space-3);
+  cursor: pointer;
+  transition: background-color var(--ease-fast), border-color var(--ease-fast);
+}
+
+.preset-card:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-strong);
+}
+
+.preset-card-name {
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+
+.preset-card-smiles {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.preset-card-blurb {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+/* ---------- Library screen ---------- */
+
+.library-save-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.library-save-card .settings-section-title {
+  margin-top: 0;
+}
+
+.library-save-hint {
+  margin: var(--space-2) 0 0;
+  min-height: 1.2em;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.library-save-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.library-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.library-filter-input {
+  flex: 1;
+  min-width: 200px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+}
+
+.library-sort-label {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.library-sort-select {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: 6px var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.library-count {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+}
+
+.library-empty-state {
+  text-align: center;
+  padding: var(--space-6) var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+}
+
+.library-empty-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.library-empty-body {
+  margin: 0 auto var(--space-4);
+  max-width: 48ch;
+  color: var(--text-dim);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.library-empty-actions {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: center;
+}
+
+/* The entry-row buttons stretch to fill their cell; these must not. */
+.library-empty-actions .library-button {
+  flex: none;
+  padding-inline: var(--space-4);
+}
+
+/* ---------- Settings controls ---------- */
+
+.setting-status {
+  margin: var(--space-2) 0 0;
+  min-height: 1.2em;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.setting-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin: var(--space-3) 0;
+}
+
+.setting-button {
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--ease-fast), border-color var(--ease-fast);
+}
+
+.setting-button:hover {
+  background: var(--bg-hover);
+}
+
+/* Destructive, so it says so before it is armed rather than after. */
+.setting-button-risk {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 40%, var(--border-strong));
+}
+
+.setting-button-risk:hover {
+  background: var(--error-soft);
+}
+
+.setting-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-md);
+}
+
+/* ---------- Help screen ---------- */
+
+.help-contents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-bottom: var(--space-4);
+  margin-bottom: var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.help-contents-link {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  padding: 4px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  transition: color var(--ease-fast), border-color var(--ease-fast);
+}
+
+.help-contents-link:hover {
+  color: var(--accent);
+  border-color: var(--accent-strong);
+}
+
+.help-section {
+  margin-bottom: var(--space-5);
+  /* The contents links jump here; without this the heading lands flush against
+     the scroll container's top edge. */
+  scroll-margin-top: var(--space-4);
+}
+
+.help-intro {
+  margin: 0 0 var(--space-3);
+  color: var(--text-dim);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  max-width: 68ch;
+}
+
+.help-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+}
+
+.help-action {
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.help-action:hover {
+  background: var(--bg-hover);
+}
 
 @media (max-width: 1100px) {
   :root {

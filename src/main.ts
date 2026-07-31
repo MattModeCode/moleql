@@ -18,6 +18,7 @@ import type { BondOrder } from './builder/graph';
 import { PaletteView } from './builder/palette-view';
 import {
   initialWorkspace,
+  isStructuralAction,
   reduce,
   type Tool,
   type WorkspaceAction,
@@ -28,6 +29,12 @@ import { StereoView } from './analyze/stereo-view';
 import { GesturePipeline, type GestureCommand } from './gesture/pipeline';
 import { GestureOnboarding } from './gesture/onboarding-view';
 import { HelpView } from './help/help-view';
+import { SearchView } from './search/search-view';
+import {
+  gestureToggleView,
+  nextGestureToggleState,
+  type GestureToggleState,
+} from './gesture/toggle-state';
 import {
   gestureStatusText,
   gestureTelemetryText,
@@ -41,7 +48,14 @@ import { Overlays, type OverlayState } from './overlays/overlay-state';
 import { PropertyPanel } from './panel/property-panel';
 import { MoleculeStrip } from './panel/strip';
 import { PRESETS } from './presets';
-import { MODE_IDS, Modes, isStageMode, type ModeId, type ModeState } from './shell/mode-state';
+import {
+  MODE_IDS,
+  Modes,
+  isEditMode,
+  isStageMode,
+  type ModeId,
+  type ModeState,
+} from './shell/mode-state';
 import type { StoredGraph } from './shared/protocol';
 import { AutoRotate } from './viewer/autorotate';
 import { shouldShowWelcome, PREF_WELCOME_DISMISSED } from './welcome/welcome-state';
@@ -86,6 +100,12 @@ const elements = {
   gestureEnabled: required<HTMLInputElement>('gesture-enabled'),
   gestureTelemetry: required<HTMLInputElement>('gesture-telemetry'),
   gestureOnboarding: required<HTMLDivElement>('gesture-onboarding'),
+  gestureToggle: required<HTMLButtonElement>('gesture-toggle'),
+  gestureToggleLabel: required<HTMLElement>('gesture-toggle-label'),
+  gestureStatus: required<HTMLElement>('gesture-status'),
+  gestureReplayTutorial: required<HTMLButtonElement>('gesture-replay-tutorial'),
+  welcomeReplay: required<HTMLButtonElement>('welcome-replay'),
+  settingsReset: required<HTMLButtonElement>('settings-reset'),
   pinnedHud: required<HTMLDivElement>('pinned-hud'),
   overlayBondAngles: required<HTMLInputElement>('overlay-bond-angles'),
   overlayVsepr: required<HTMLInputElement>('overlay-vsepr'),
@@ -252,7 +272,12 @@ const controller = new MoleculeController({
     recordConformerSolve: () => metrics.recordConformerSolve(),
     recordStructureViewed: (key) => metrics.recordStructureViewed(key),
   },
-  renderStrip: (state: StripViewState) => strip.render(state),
+  renderStrip: (state: StripViewState) => {
+    strip.render(state);
+    // The strip re-renders whenever the structure or its identity changes,
+    // which is exactly when what the library would save changes too.
+    syncSaveable();
+  },
   renderPanel: (state: PanelViewState) => {
     elements.panel.hidden = !state.open;
     elements.panelToggle.setAttribute('aria-expanded', String(state.open));
@@ -325,7 +350,26 @@ const palette = new PaletteView(elements.palette, {
   onDuplicate: () => dispatch({ type: 'duplicate' }),
 });
 
+/**
+ * Offered once per visit to a read-only mode rather than on every click, so a
+ * user exploring a molecule with the mouse is told the rule once and then left
+ * alone. Reset on every mode change.
+ */
+let editHintShown = false;
+
 function dispatch(action: WorkspaceAction): void {
+  // View and Analyze share the viewport with Build, so a click on an atom is
+  // ambiguous on its own. Outside Build it means "look at this", and an edit
+  // that arrives from there is dropped rather than silently rewriting the
+  // molecule on screen.
+  if (isStructuralAction(action) && !isEditMode(modes.mode)) {
+    if (!editHintShown) {
+      editHintShown = true;
+      toast('Switch to Build mode (2) to change this molecule', 'warning');
+    }
+    return;
+  }
+
   const next = reduce(workspace, action);
   const graphChanged = next.graph !== workspace.graph;
   workspace = next;
@@ -333,7 +377,7 @@ function dispatch(action: WorkspaceAction): void {
   autoRotate.noteActivity(); // building counts as activity, per the PRD
   if (graphChanged) {
     controller.setGraph(workspace.graph);
-    libraryView.setCurrentGraph(workspace.graph);
+    syncSaveable();
   }
 }
 
@@ -415,11 +459,14 @@ function setMode(mode: ModeId): void {
   modes.setMode(mode);
   renderMode();
   autoRotate.noteActivity();
+  editHintShown = false;
   // Entering the analyze surface is what makes stereo "looked at". A repeat
   // entry for the same structure is a cache hit inside the controller.
   if (mode === 'analyze') controller.requestStereo();
   // The library screen re-reads the store on entry so it is never stale.
   if (mode === 'library') void libraryView.refresh();
+  // Arriving at a search screen with the cursor anywhere else wastes a click.
+  if (mode === 'search') searchView.focus();
 }
 
 for (const tab of modeTabs) {
@@ -475,6 +522,14 @@ document.addEventListener('keydown', (event) => {
       event.preventDefault();
       setMode(target);
     }
+    return;
+  }
+
+  // `G` for gestures, alongside `F` for focus. The stage button is the
+  // discoverable path; this is the one you keep.
+  if (!meta && event.key.toLowerCase() === 'g') {
+    event.preventDefault();
+    toggleGestures();
     return;
   }
 
@@ -591,19 +646,53 @@ const libraryView = new LibraryView(elements.libraryContainer, {
     palette.render(workspace);
     controller.setGraph(graph);
     toast('Molecule loaded from library', 'success');
-    libraryView.setCurrentGraph(workspace.graph);
+    syncSaveable();
+  },
+  onLoadSmiles: (smiles: string) => {
+    // Saved as a compound rather than as a graph: reload it the same way a
+    // preset loads, and put it where it can be seen.
+    loadCompound(smiles);
+    setMode('view');
+    toast('Molecule loaded from library', 'success');
+  },
+  onError: (message: string) => toast(message, 'error'),
+  onBuild: () => setMode('build'),
+  onSearch: () => setMode('search'),
+});
+
+/**
+ * Tells the library what Save would store right now.
+ *
+ * A built molecule saves its graph, atom for atom. A preset or a search result
+ * has no graph behind it, so it saves the structure it was loaded from — which
+ * is the whole reason the stored format grew a SMILES field.
+ */
+function syncSaveable(): void {
+  const { analysis, identity } = controller.state;
+  const built = workspace.graph.atoms.length > 0;
+  libraryView.setCurrent({
+    graph: workspace.graph,
+    canonicalSmiles: built ? null : (analysis?.canonicalSmiles ?? null),
+    suggestedName: built ? null : (identity?.title ?? null),
+  });
+}
+
+// ---------- search screen ----------
+
+const searchView = new SearchView(elements.formulaSearchContainer, PRESETS, {
+  onSelect: (smiles: string) => {
+    loadCompound(smiles);
+    // The compound loads onto the stage; a full screen would hide the result.
+    setMode('view');
   },
   onError: (message: string) => toast(message, 'error'),
 });
 
-// ---------- isomer switcher ----------
-
-// Mounts itself into the container and owns its own state from there, so
-// there is nothing for the entry point to hold on to.
-new IsomerSwitcher(elements.formulaSearchContainer, {
+// The formula tab keeps the existing isomer switcher, which owns its own state
+// from the container it is handed.
+new IsomerSwitcher(searchView.formulaPanel, {
   onSelect: (smiles: string) => {
     loadCompound(smiles);
-    // The compound loads onto the stage; a full screen would hide the result.
     setMode('view');
   },
   onError: (message: string) => toast(message, 'error'),
@@ -619,17 +708,8 @@ new IsomerSwitcher(elements.formulaSearchContainer, {
 // ---------- help screen ----------
 
 new HelpView(required<HTMLElement>('help-content'), {
-  onReplayTutorial: () => {
-    if (elements.gestureEnabled.checked) {
-      gestureOnboarding.start();
-      return;
-    }
-    // Turn gestures on first; the change handler starts the camera and opens
-    // the tutorial because the onboarded flag is cleared here.
-    gestureOnboarded = false;
-    elements.gestureEnabled.checked = true;
-    elements.gestureEnabled.dispatchEvent(new Event('change'));
-  },
+  onReplayTutorial: () => replayGestureTutorial(),
+  onOpenSettings: () => setMode('settings'),
   onCopyMetrics: () => {
     const json = JSON.stringify(metrics.snapshot(), null, 2);
     void navigator.clipboard
@@ -703,46 +783,199 @@ const gestureOnboarding = new GestureOnboarding(elements.gestureOnboarding, {
 let gestureOnboarded = false;
 
 /**
+ * The single source of truth for whether hand tracking is running.
+ *
+ * There are now three ways in — the stage button, the `G` key, and the Settings
+ * checkbox — and they must not be able to disagree. Every one of them routes
+ * through `setGestures` below, and every control re-renders from this.
+ */
+let gestureState: GestureToggleState = 'off';
+/** Why the camera refused, kept on the control that failed rather than in a toast. */
+let gestureReason: string | null = null;
+
+function renderGestureControls(): void {
+  const view = gestureToggleView(gestureState, gestureReason);
+  elements.gestureToggleLabel.textContent = view.label;
+  elements.gestureToggle.setAttribute('aria-pressed', String(view.ariaPressed));
+  elements.gestureToggle.disabled = view.disabled;
+  elements.gestureToggle.title = view.title;
+  elements.gestureToggle.setAttribute('aria-label', view.title);
+
+  elements.gestureEnabled.checked = gestureState === 'on';
+  elements.gestureEnabled.disabled = gestureState === 'starting';
+  elements.gestureStatus.textContent = gestureStatusLine();
+}
+
+function gestureStatusLine(): string {
+  switch (gestureState) {
+    case 'starting':
+      return 'Starting the camera…';
+    case 'on':
+      return 'Camera running. Video never leaves this machine.';
+    case 'unavailable':
+      return gestureReason ?? 'Hand tracking could not start.';
+    default:
+      return 'Off. The camera is not in use.';
+  }
+}
+
+/**
  * Gestures are opt-in per session and never persisted: starting a camera on
  * launch because of a saved preference is a surprise, and the app is fully
  * usable with the camera denied or absent.
  */
-elements.gestureEnabled.addEventListener('change', () => {
-  if (!elements.gestureEnabled.checked) {
+function setGestures(on: boolean): void {
+  // A second command while the camera is coming up would stop the camera that
+  // is still starting.
+  if (gestureState === 'starting') return;
+
+  if (!on) {
     gestures.stop();
+    gestureState = 'off';
+    gestureReason = null;
     elements.cameraPreview.hidden = true;
     elements.gestureHud.hidden = true;
     elements.gestureHud.textContent = '';
     gestureOnboarding.hide();
+    renderGestureControls();
     return;
   }
+
+  gestureState = 'starting';
+  renderGestureControls();
+
   void gestures.start().then((result) => {
     if (!result.ok) {
-      // Camera denied, no device, or a missing model: report it and stay usable.
-      elements.gestureEnabled.checked = false;
+      // Camera denied, no device, or a missing model: report it and stay
+      // usable. The button keeps working, because permission can be granted a
+      // moment later.
+      gestureState = 'unavailable';
+      gestureReason = result.error;
       elements.cameraPreview.hidden = true;
       elements.gestureHud.hidden = true;
       toast(result.error, 'warning');
+      renderGestureControls();
       return;
     }
+    gestureState = 'on';
+    gestureReason = null;
     // Only shown once the camera is actually running: a preview pane holding a
     // black rectangle while permission is pending reads as a crash.
     elements.cameraPreview.hidden = false;
     elements.gestureHud.hidden = false;
+    renderGestureControls();
     // First time with a live camera: teach the vocabulary, one gesture at a
     // time, against the real tracker. Always skippable, offered once.
     if (!gestureOnboarded) {
       gestureOnboarded = true;
       gestureOnboarding.start();
     }
+  }).catch((cause: unknown) => {
+    // `start` is contracted to resolve to a Result, but a throw on the way
+    // there would strand the state on 'starting' — which now disables the
+    // button, the checkbox, and the shortcut all at once. A rejection has to
+    // land somewhere that lets the user try again.
+    gestureState = 'unavailable';
+    gestureReason = cause instanceof Error ? cause.message : String(cause);
+    elements.cameraPreview.hidden = true;
+    elements.gestureHud.hidden = true;
+    toast(`hand tracking could not start: ${gestureReason}`, 'warning');
+    renderGestureControls();
   });
+}
+
+function toggleGestures(): void {
+  const next = nextGestureToggleState(gestureState);
+  if (next === gestureState) return;
+  setGestures(next === 'starting');
+}
+
+/** Turns gestures on if needed, then runs the tutorial against a live camera. */
+function replayGestureTutorial(): void {
+  if (gestureState === 'on') {
+    gestureOnboarding.start();
+    return;
+  }
+  // Clearing the flag is what makes the successful start open the tutorial.
+  gestureOnboarded = false;
+  setGestures(true);
+}
+
+elements.gestureToggle.addEventListener('click', () => toggleGestures());
+elements.gestureEnabled.addEventListener('change', () => {
+  setGestures(elements.gestureEnabled.checked);
 });
+elements.gestureReplayTutorial.addEventListener('click', () => replayGestureTutorial());
 
 elements.gestureTelemetry.addEventListener('change', () => {
   void window.moleql.prefs
     .set(PREF_GESTURE_TELEMETRY, elements.gestureTelemetry.checked)
     .catch(() => toast('could not save the telemetry setting', 'warning'));
 });
+
+// ---------- settings: data and privacy ----------
+
+elements.welcomeReplay.addEventListener('click', () => {
+  void window.moleql.prefs
+    .set(PREF_WELCOME_DISMISSED, false)
+    .catch(() => toast('could not reset the welcome screen', 'warning'));
+  welcomeView.show();
+  setMode('view');
+});
+
+/**
+ * Two-step, like the library's delete: the first click arms, the second
+ * clears. Settings are small but they are the user's, and a stray click should
+ * not be able to discard them.
+ */
+elements.settingsReset.addEventListener('click', () => {
+  if (elements.settingsReset.dataset.armed !== 'true') {
+    elements.settingsReset.dataset.armed = 'true';
+    elements.settingsReset.textContent = 'Confirm reset';
+    return;
+  }
+  elements.settingsReset.dataset.armed = 'false';
+  elements.settingsReset.textContent = 'Reset all settings';
+
+  void window.moleql.prefs
+    .clear()
+    .then(() => {
+      // Saved molecules are a separate store and are deliberately untouched.
+      toast('Settings reset. Saved molecules were left alone.', 'success');
+      applyDefaults();
+    })
+    .catch((cause: unknown) => toast(`could not reset settings: ${String(cause)}`, 'error'));
+});
+
+elements.settingsReset.addEventListener('blur', () => {
+  elements.settingsReset.dataset.armed = 'false';
+  elements.settingsReset.textContent = 'Reset all settings';
+});
+
+/**
+ * Puts the controls back where a fresh install would have them, so a reset is
+ * visible immediately rather than only after a restart.
+ */
+function applyDefaults(): void {
+  elements.autoRotateEnabled.checked = false;
+  elements.autoRotateSpeed.value = String(DEFAULT_SPEED_DEG_PER_SEC);
+  syncAutoRotate();
+
+  elements.gestureTelemetry.checked = false;
+  for (const kind of ['bondAngles', 'vsepr', 'lonePairs'] as const) {
+    if (overlays.isOn(kind)) overlays.toggle(kind);
+    controller.overlayChanged(kind);
+  }
+  elements.overlayBondAngles.checked = false;
+  elements.overlayVsepr.checked = false;
+  elements.overlayLonePairs.checked = false;
+
+  const representation = toRepresentation(undefined);
+  elements.representationSelect.value = representation;
+  viewer.setRepresentation(representation);
+
+  controller.hydratePins([]);
+}
 
 // ---------- boot ----------
 
@@ -815,7 +1048,8 @@ async function boot(): Promise<void> {
   palette.render(workspace);
   renderStereoSection(undefined);
   strip.render({ formula: null, name: null, valence: null });
-  libraryView.setCurrentGraph(workspace.graph);
+  renderGestureControls();
+  syncSaveable();
   const saved = await restorePreferences();
   if (shouldShowWelcome(saved)) welcomeView.show();
 
