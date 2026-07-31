@@ -247,6 +247,21 @@ export interface FormulaResults {
 }
 
 /**
+ * A capped name-search result set.
+ *
+ * Same hit shape as a formula search — the difference is the question, not the
+ * answer. Kept as its own type because `formula` on `FormulaResults` is the
+ * canonicalized query, and a name query has no formula to canonicalize.
+ */
+export interface NameResults {
+  /** The name as searched, so the UI can say what it actually asked for. */
+  query: string;
+  hits: readonly FormulaHit[];
+  total: number;
+  cap: number;
+}
+
+/**
  * The molecular graph as it is written to disk.
  *
  * Structurally identical to `MoleculeGraph` in `src/builder/graph.ts`, but
@@ -276,12 +291,23 @@ export interface StoredGraph {
   seq: number;
 }
 
+/**
+ * Version 1 stored a built graph and nothing else, which meant a preset or a
+ * search result — loaded from a SMILES, with no graph behind it — could not be
+ * saved at all. Version 2 carries the canonical SMILES alongside, so anything
+ * on the stage can go into the library. Version 1 files still load.
+ */
 export interface SavedMolecule {
-  version: 1;
+  version: 1 | 2;
   name: string;
   /** Epoch milliseconds. Stored as a number so no locale ever has to parse it. */
   savedAt: number;
   graph: StoredGraph;
+  /**
+   * Version 2. Present when the molecule came from a compound rather than the
+   * builder; the graph is then empty and this is what reloads it.
+   */
+  canonicalSmiles?: string | null;
 }
 
 /** What `library.list()` returns: enough to render the list without loading it. */
@@ -289,6 +315,8 @@ export interface LibraryEntry {
   name: string;
   savedAt: number;
   atomCount: number;
+  /** Version 2. Null for built molecules and for every version 1 file. */
+  canonicalSmiles?: string | null;
 }
 
 /**
@@ -326,10 +354,25 @@ export interface MoleQLApi {
    * path. Returns metadata only — no structure is downloaded per hit.
    */
   searchFormula(formula: string, cap: number): Promise<Result<FormulaResults>>;
+  /**
+   * Compound search by name. Same seam and the same rate limiter as
+   * `identify` — people think in names ("caffeine"), not formulas, and
+   * requiring a formula to find anything made the search screen useless to
+   * exactly the learner this app is for.
+   */
+  searchName(name: string, cap: number): Promise<Result<NameResults>>;
   /** Locally saved molecules. The graph is stored, never the derived conformer. */
   library: {
     list(): Promise<Result<readonly LibraryEntry[]>>;
-    save(name: string, graph: StoredGraph): Promise<Result<void>>;
+    /**
+     * `canonicalSmiles` is what lets a preset or a search result be saved: a
+     * compound loaded from SMILES has no builder graph behind it.
+     */
+    save(
+      name: string,
+      graph: StoredGraph,
+      canonicalSmiles?: string | null,
+    ): Promise<Result<void>>;
     load(name: string): Promise<Result<SavedMolecule>>;
     remove(name: string): Promise<Result<void>>;
   };
@@ -337,5 +380,7 @@ export interface MoleQLApi {
   prefs: {
     getAll(): Promise<Record<string, unknown>>;
     set(key: string, value: unknown): Promise<void>;
+    /** Backs the Settings reset button. Never touches saved molecules. */
+    clear(): Promise<void>;
   };
 }

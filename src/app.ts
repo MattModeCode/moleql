@@ -31,6 +31,7 @@ import type {
   Identity,
   Predictions,
   Result,
+  StereoInfo,
   StructureInput,
   VseprShapes,
 } from './shared/protocol';
@@ -67,6 +68,8 @@ export interface ChemPort {
   angles(input: StructureInput): Promise<Result<BondAngles>>;
   vsepr(input: StructureInput): Promise<Result<VseprShapes>>;
   predict(input: StructureInput): Promise<Result<Predictions>>;
+  /** Optional so tests that never touch stereo need no fake for it. */
+  stereo?(input: StructureInput & { compareTo?: string }): Promise<Result<StereoInfo>>;
 }
 
 /** What an overlay hands the viewer once it has been computed. */
@@ -92,6 +95,14 @@ export interface ControllerPorts {
    */
   overlayEnabled?(kind: OverlayKind): boolean;
   renderOverlay?(data: OverlayData): void;
+  /**
+   * Whether the stereochemistry surface is on screen. Same contract as
+   * overlayEnabled: the controller asks before computing, so a hidden
+   * analyze mode computes nothing.
+   */
+  stereoEnabled?(): boolean;
+  /** `undefined` = not asked yet, `null` = asked and failed. */
+  renderStereo?(stereo: StereoInfo | null | undefined): void;
   /** Session instrumentation. Absent in tests that do not care. */
   metrics?: {
     recordConformerSolve(): void;
@@ -112,6 +123,7 @@ interface CacheEntry {
   bondAngles?: BondAngles;
   vsepr?: VseprShapes;
   predictions?: Predictions;
+  stereo?: StereoInfo;
 }
 
 /**
@@ -139,6 +151,8 @@ export class MoleculeController {
     lonePairs: null,
   };
   private predictionsRequestedFor: string | null = null;
+  private stereo: StereoInfo | null | undefined = undefined;
+  private stereoRequestedFor: string | null = null;
   /** Whether a structure has ever been shown, so we know not to clear on invalid. */
   private displayed = false;
   private descriptorsRequestedFor: string | null = null;
@@ -193,7 +207,10 @@ export class MoleculeController {
    */
   requestDescriptors(): void {
     const key = this.analysis?.canonicalSmiles;
-    if (!this.panelOpen || !key || !this.analysis?.valid) return;
+    // The panel gates laziness, but pins are the other legitimate audience:
+    // a pinned value is on the stage, so it is being looked at even with the
+    // panel shut. No pins and no panel means no computation.
+    if ((!this.panelOpen && this.pinned.length === 0) || !key || !this.analysis?.valid) return;
     if (this.descriptorsRequestedFor === key) return;
     this.descriptorsRequestedFor = key;
 
@@ -243,13 +260,10 @@ export class MoleculeController {
       return;
     }
 
-    // Bond angles are measured off a conformer, so they need the solved
-    // geometry rather than the graph the user drew. VSEPR is connectivity-only
-    // and takes whichever form is current.
-    const input =
-      kind === 'bondAngles' && entry?.conformer
-        ? { molblock: entry.conformer.molblock, addHs: false }
-        : this.currentInput();
+    // Both overlays answer with atom indices, so both are asked about the
+    // geometry on screen. Bond angles additionally *require* a conformer —
+    // they are measured, never embedded.
+    const input = this.geometryInput();
 
     const generation = this.generation;
     const pending =
@@ -325,6 +339,42 @@ export class MoleculeController {
     });
   }
 
+  /**
+   * Stereochemistry for the analyze surface. Same laziness contract as the
+   * overlays: nothing is computed while the surface is hidden, a repeat
+   * request for the same structure is a cache hit, and a stale reply drops
+   * itself by generation.
+   */
+  requestStereo(): void {
+    const key = this.analysis?.canonicalSmiles;
+    if (!(this.ports.stereoEnabled?.() ?? false)) return;
+    if (!key || !this.analysis?.valid || !this.ports.chem.stereo) return;
+    if (this.stereoRequestedFor === key) return;
+    this.stereoRequestedFor = key;
+
+    const cached = this.cache.get(key)?.stereo;
+    if (cached) {
+      this.stereo = cached;
+      this.ports.renderStereo?.(this.stereo);
+      return;
+    }
+    const generation = this.generation;
+    void this.ports.chem.stereo(this.geometryInput()).then((result) => {
+      if (generation !== this.generation) return;
+      if (!result.ok) {
+        // A failed analysis is shown as a failure, and the latch clears so a
+        // retry is possible once the sidecar recovers.
+        this.stereoRequestedFor = null;
+        this.stereo = null;
+        this.ports.renderStereo?.(this.stereo);
+        return;
+      }
+      this.remember(key, { stereo: result.value });
+      this.stereo = result.value;
+      this.ports.renderStereo?.(this.stereo);
+    });
+  }
+
   private emitOverlay(kind: OverlayKind, value: BondAngles | VseprShapes | null): void {
     if (kind === 'bondAngles') {
       this.ports.renderOverlay?.({ kind: 'bondAngles', value: value as BondAngles | null });
@@ -354,6 +404,25 @@ export class MoleculeController {
       descriptors: this.descriptors,
       pinned: this.pinned,
     };
+  }
+
+  /**
+   * The structure to ask about when the answer comes back as atom indices.
+   *
+   * VSEPR centres and chiral centres are positions in an atom list, and the
+   * only atom list the user can see is the conformer the viewer drew. A preset
+   * loads from its own SMILES while `currentInput` prefers RDKit's canonical
+   * one, and those two orderings are not the same: asking with the canonical
+   * form returned indices that, read against the drawn molecule, put glucose's
+   * chiral centres on three of its oxygens. So indexed questions are asked
+   * about the drawn geometry, and fall back to the canonical form only when
+   * nothing has been solved yet.
+   */
+  private geometryInput(): StructureInput {
+    const key = this.analysis?.canonicalSmiles;
+    const conformer = key ? this.cache.get(key)?.conformer : undefined;
+    if (conformer) return { molblock: conformer.molblock, addHs: false };
+    return this.currentInput();
   }
 
   private currentInput(): StructureInput {
@@ -414,8 +483,11 @@ export class MoleculeController {
     this.identity = entry && 'identity' in entry ? entry.identity : undefined;
     this.descriptors = entry?.descriptors ?? null;
     this.predictions = entry?.predictions;
+    this.stereo = entry?.stereo;
     this.descriptorsRequestedFor = null;
     this.predictionsRequestedFor = null;
+    this.stereoRequestedFor = null;
+    this.ports.renderStereo?.(this.stereo);
     this.overlayRequestedFor.bondAngles = null;
     this.overlayRequestedFor.vsepr = null;
     this.overlayRequestedFor.lonePairs = null;
@@ -434,10 +506,11 @@ export class MoleculeController {
       this.requestDescriptors();
       this.requestPredictions();
     }
-    // Both are no-ops unless their overlay is switched on.
+    // All of these are no-ops unless their surface is switched on.
     this.requestOverlay('bondAngles');
     this.requestOverlay('vsepr');
     this.requestOverlay('lonePairs');
+    this.requestStereo();
     if (key) void this.identifyOnce(key, generation);
   }
 

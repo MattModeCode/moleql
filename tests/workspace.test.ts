@@ -8,8 +8,69 @@
 import { describe, it, expect } from 'vitest';
 import {
   initialWorkspace,
+  isStructuralAction,
   reduce,
+  type WorkspaceAction,
 } from '../src/builder/workspace';
+
+describe('isStructuralAction', () => {
+  // The mode gate needs one honest answer to "would this change the molecule?".
+  // Keeping the list here rather than in the entry point is what stops a new
+  // action from quietly becoming editable outside Build mode.
+  const structural: readonly WorkspaceAction[] = [
+    { type: 'click-empty' },
+    { type: 'click-atom', atomId: 'a1' },
+    { type: 'erase-atom', atomId: 'a1' },
+    { type: 'bond-atoms', aId: 'a1', bId: 'a2' },
+    { type: 'delete-selected' },
+    { type: 'duplicate' },
+    { type: 'undo' },
+    { type: 'redo' },
+    { type: 'clear' },
+  ];
+
+  const inert: readonly WorkspaceAction[] = [
+    { type: 'arm-element', symbol: 'O' },
+    { type: 'set-tool', tool: 'erase' },
+    { type: 'set-bond-order', order: 2 },
+  ];
+
+  it('flags every action that can change the graph', () => {
+    for (const action of structural) {
+      expect(isStructuralAction(action), action.type).toBe(true);
+    }
+  });
+
+  it('leaves tool and element selection unflagged', () => {
+    // Arming an element changes nothing on screen, so it stays usable while
+    // the palette is merely being read.
+    for (const action of inert) {
+      expect(isStructuralAction(action), action.type).toBe(false);
+    }
+  });
+
+  it('classifies every action in the union', () => {
+    const covered = new Set([...structural, ...inert].map((action) => action.type));
+    // Every arm of WorkspaceAction, spelled out: a new one added without a
+    // decision here would default to whatever the implementation happens to do.
+    const all: ReadonlyArray<WorkspaceAction['type']> = [
+      'arm-element',
+      'set-tool',
+      'set-bond-order',
+      'click-empty',
+      'click-atom',
+      'erase-atom',
+      'bond-atoms',
+      'delete-selected',
+      'duplicate',
+      'undo',
+      'redo',
+      'clear',
+    ];
+
+    expect([...covered].sort()).toEqual([...all].sort());
+  });
+});
 
 describe('workspace', () => {
   describe('initialWorkspace', () => {

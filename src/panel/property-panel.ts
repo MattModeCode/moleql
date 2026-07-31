@@ -9,6 +9,7 @@
 
 import type { Analysis, ComputedDescriptors, Identity, Predictions } from '../shared/protocol';
 import { formatNumber, formatRange, subscriptFormula } from './format';
+import { descriptorRows } from './rows';
 
 export interface PanelState {
   /** Panel is open or closed. */
@@ -232,82 +233,11 @@ export class PropertyPanel {
     const rows = document.createElement('div');
     rows.className = 'property-panel-rows';
 
-    // Exact RDKit descriptors
-    this.addRow(
-      rows,
-      'formula',
-      'Molecular Formula',
-      subscriptFormula(state.descriptors.formula),
-      state.pinned.includes('formula')
-    );
-    this.addRow(
-      rows,
-      'mw',
-      'Molecular Weight',
-      `${formatNumber(state.descriptors.molecularWeight, 2)} g/mol`,
-      state.pinned.includes('mw')
-    );
-    // These four name their definition, not just the quantity, because each is a
-    // specific published model rather than a universal fact. RDKit's Lipinski
-    // donor/acceptor patterns were written for drug-like molecules and match only
-    // H1 hydroxyls, so water counts zero donors — correct for the definition, and
-    // actively misleading to a learner if the label just says "H-bond donors".
-    this.addRow(
-      rows,
-      'logp',
-      'LogP (Crippen)',
-      formatNumber(state.descriptors.logp, 2),
-      state.pinned.includes('logp')
-    );
-    this.addRow(
-      rows,
-      'tpsa',
-      'TPSA (Ertl)',
-      `${formatNumber(state.descriptors.tpsa, 2)} Å²`,
-      state.pinned.includes('tpsa')
-    );
-    this.addRow(
-      rows,
-      'hDonors',
-      'H-Bond Donors (Lipinski)',
-      String(state.descriptors.hDonors),
-      state.pinned.includes('hDonors')
-    );
-    this.addRow(
-      rows,
-      'hAcceptors',
-      'H-Bond Acceptors (Lipinski)',
-      String(state.descriptors.hAcceptors),
-      state.pinned.includes('hAcceptors')
-    );
-    this.addRow(
-      rows,
-      'rotatableBonds',
-      'Rotatable Bonds',
-      String(state.descriptors.rotatableBonds),
-      state.pinned.includes('rotatableBonds')
-    );
-    this.addRow(
-      rows,
-      'formalCharge',
-      'Formal Charge',
-      String(state.descriptors.formalCharge),
-      state.pinned.includes('formalCharge')
-    );
-    this.addRow(
-      rows,
-      'aromaticRings',
-      'Aromatic Rings',
-      String(state.descriptors.aromaticRings),
-      state.pinned.includes('aromaticRings')
-    );
-    this.addRow(
-      rows,
-      'heavyAtoms',
-      'Heavy Atoms',
-      String(state.descriptors.heavyAtoms),
-      state.pinned.includes('heavyAtoms')
-    );
+    // Exact RDKit descriptors. Row keys, labels, and formatting are shared
+    // with the pinned heads-up display — see ./rows.
+    for (const row of descriptorRows(state.descriptors)) {
+      this.addRow(rows, row.key, row.label, row.value, state.pinned.includes(row.key));
+    }
 
     section.appendChild(rows);
     return section;
@@ -406,10 +336,11 @@ export class PropertyPanel {
   }
 
   /**
-   * Structurally present, deliberately empty. No prediction model ships in the
-   * MVP, and a fabricated number here would be the one presentation the honesty
-   * contract forbids. When a model does arrive, its value must be rendered
-   * through `formatRange` from ./format — a band, never a point.
+   * The estimated tier: melting point via the Joback group-contribution model,
+   * rendered through `formatRange` — a band whose width is the model's own
+   * published uncertainty, never a point. A refusal from the model is shown as
+   * a refusal, because a learner who sees why the estimate is absent has
+   * learned something.
    */
   private renderEstimatedSection(state: PanelState): HTMLElement {
     const section = document.createElement('div');

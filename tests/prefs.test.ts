@@ -128,6 +128,27 @@ describe('Prefs', () => {
     expect(data2.key1).toBe('value1');
   });
 
+  it('should clear every preference and persist the empty result', () => {
+    // Settings has a reset button; a reset that only emptied memory would come
+    // back on the next launch.
+    prefs.set('theme', 'dark');
+    prefs.set('mode', { mode: 'build' });
+
+    prefs.clear();
+
+    expect(prefs.getAll()).toEqual({});
+    expect(new Prefs(tempDir).getAll()).toEqual({});
+  });
+
+  it('should stay usable after a clear', () => {
+    prefs.set('theme', 'dark');
+    prefs.clear();
+
+    prefs.set('theme', 'light');
+
+    expect(new Prefs(tempDir).getAll()).toEqual({ theme: 'light' });
+  });
+
   it('should handle boolean, number, object, and array values', () => {
     prefs.set('bool', true);
     prefs.set('num', 42);

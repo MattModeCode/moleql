@@ -41,28 +41,21 @@ export function readableTextColour(backgroundHex: string): string {
   return luminance > 0.179 ? '#0b0f14' : '#f8fafc';
 }
 
+export interface PaletteHandlers {
+  onArm: (symbol: string) => void;
+  onTool: (tool: Tool) => void;
+  onBondOrder: (order: BondOrder) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onClear: () => void;
+  onDuplicate: () => void;
+}
+
 export class PaletteView {
   private container: HTMLElement;
-  private handlers: {
-    onArm: (symbol: string) => void;
-    onTool: (tool: Tool) => void;
-    onBondOrder: (order: BondOrder) => void;
-    onUndo: () => void;
-    onRedo: () => void;
-    onClear: () => void;
-  };
+  private handlers: PaletteHandlers;
 
-  constructor(
-    container: HTMLElement,
-    handlers: {
-      onArm: (symbol: string) => void;
-      onTool: (tool: Tool) => void;
-      onBondOrder: (order: BondOrder) => void;
-      onUndo: () => void;
-      onRedo: () => void;
-      onClear: () => void;
-    }
-  ) {
+  constructor(container: HTMLElement, handlers: PaletteHandlers) {
     this.container = container;
     this.handlers = handlers;
   }
@@ -86,6 +79,30 @@ export class PaletteView {
     // History buttons section.
     const historySection = this.createHistorySection(state);
     this.container.appendChild(historySection);
+
+    // Viewport interactions the buttons cannot show.
+    this.container.appendChild(this.createHints());
+  }
+
+  /**
+   * The stage interactions with no button of their own. Without this the
+   * only way to learn double-click-erases or drag-to-bond is to read the
+   * source.
+   */
+  private createHints(): HTMLElement {
+    const hints = document.createElement('ul');
+    hints.className = 'palette-hints';
+    for (const hint of [
+      'Click empty space to place the armed element',
+      'Drag atom to atom to bond them',
+      'Double-click an atom to erase it',
+      'Delete removes the selected atom',
+    ]) {
+      const item = document.createElement('li');
+      item.textContent = hint;
+      hints.appendChild(item);
+    }
+    return hints;
   }
 
   private createToolsSection(state: WorkspaceState): HTMLElement {
@@ -194,6 +211,14 @@ export class PaletteView {
     redoBtn.disabled = state.future.length === 0;
     redoBtn.addEventListener('click', () => this.handlers.onRedo());
     section.appendChild(redoBtn);
+
+    const duplicateBtn = document.createElement('button');
+    duplicateBtn.className = 'palette-history-button';
+    duplicateBtn.textContent = 'Duplicate';
+    duplicateBtn.title = 'Copy the whole molecule beside itself (Cmd/Ctrl+D)';
+    duplicateBtn.disabled = state.graph.atoms.length === 0;
+    duplicateBtn.addEventListener('click', () => this.handlers.onDuplicate());
+    section.appendChild(duplicateBtn);
 
     const clearBtn = document.createElement('button');
     clearBtn.className = 'palette-history-button';

@@ -14,16 +14,34 @@ import {
   type PanelViewState,
   type StripViewState,
 } from './app';
+import { chemPort } from './chem-port';
 import type { BondOrder } from './builder/graph';
 import { PaletteView } from './builder/palette-view';
 import {
   initialWorkspace,
+  isStructuralAction,
   reduce,
   type Tool,
   type WorkspaceAction,
   type WorkspaceState,
 } from './builder/workspace';
+import { molblockSymbols } from './analyze/molblock-symbols';
+import { StereoView } from './analyze/stereo-view';
 import { GesturePipeline, type GestureCommand } from './gesture/pipeline';
+import { GestureOnboarding } from './gesture/onboarding-view';
+import { HelpView } from './help/help-view';
+import { SearchView } from './search/search-view';
+import {
+  gestureToggleView,
+  nextGestureToggleState,
+  type GestureToggleState,
+} from './gesture/toggle-state';
+import {
+  gestureStatusText,
+  gestureTelemetryText,
+  gestureTrackingState,
+} from './gesture/status-text';
+import { pinnedEntries } from './panel/rows';
 import { IsomerSwitcher } from './isomers/switcher';
 import { LibraryView } from './library/library-view';
 import { MetricsCollector } from './metrics/collector';
@@ -31,9 +49,18 @@ import { Overlays, type OverlayState } from './overlays/overlay-state';
 import { PropertyPanel } from './panel/property-panel';
 import { MoleculeStrip } from './panel/strip';
 import { PRESETS } from './presets';
-import { Shell, type SectionId, type ShellState } from './shell/shell-state';
+import {
+  MODE_IDS,
+  Modes,
+  isEditMode,
+  isStageMode,
+  type ModeId,
+  type ModeState,
+} from './shell/mode-state';
 import type { StoredGraph } from './shared/protocol';
 import { AutoRotate } from './viewer/autorotate';
+import { shouldShowWelcome, PREF_WELCOME_DISMISSED } from './welcome/welcome-state';
+import { WelcomeView } from './welcome/welcome-view';
 import {
   toRepresentation,
 } from './viewer/representation';
@@ -44,7 +71,9 @@ const PREF_AUTOROTATE_ENABLED = 'autorotate.enabled';
 const PREF_AUTOROTATE_SPEED = 'autorotate.degPerSec';
 const PREF_OVERLAYS = 'overlays';
 const PREF_REPRESENTATION = 'representation';
-const PREF_SHELL = 'shell';
+const PREF_MODE = 'mode';
+const PREF_GESTURE_TELEMETRY = 'gesture.telemetry';
+const PREF_GESTURE_ONBOARDED = 'gesture.onboarded';
 const DEFAULT_SPEED_DEG_PER_SEC = 12;
 const TOAST_MS = 6000;
 
@@ -70,6 +99,15 @@ const elements = {
   autoRotateSpeed: required<HTMLInputElement>('autorotate-speed'),
   autoRotateSpeedValue: required<HTMLElement>('autorotate-speed-value'),
   gestureEnabled: required<HTMLInputElement>('gesture-enabled'),
+  gestureTelemetry: required<HTMLInputElement>('gesture-telemetry'),
+  gestureOnboarding: required<HTMLDivElement>('gesture-onboarding'),
+  gestureToggle: required<HTMLButtonElement>('gesture-toggle'),
+  gestureToggleLabel: required<HTMLElement>('gesture-toggle-label'),
+  gestureStatus: required<HTMLElement>('gesture-status'),
+  gestureReplayTutorial: required<HTMLButtonElement>('gesture-replay-tutorial'),
+  welcomeReplay: required<HTMLButtonElement>('welcome-replay'),
+  settingsReset: required<HTMLButtonElement>('settings-reset'),
+  pinnedHud: required<HTMLDivElement>('pinned-hud'),
   overlayBondAngles: required<HTMLInputElement>('overlay-bond-angles'),
   overlayVsepr: required<HTMLInputElement>('overlay-vsepr'),
   overlayLonePairs: required<HTMLInputElement>('overlay-lone-pairs'),
@@ -78,14 +116,26 @@ const elements = {
   formulaSearchContainer: required<HTMLElement>('formula-search'),
   focusToggle: required<HTMLButtonElement>('focus-toggle'),
   focusExit: required<HTMLButtonElement>('focus-exit'),
+  welcome: required<HTMLDivElement>('welcome'),
+  dockBuild: required<HTMLElement>('dock-build'),
+  dockAnalyze: required<HTMLElement>('dock-analyze'),
+  stereoSection: required<HTMLElement>('stereo-section'),
+  screenSearch: required<HTMLElement>('screen-search'),
+  screenLibrary: required<HTMLElement>('screen-library'),
+  screenSettings: required<HTMLElement>('screen-settings'),
+  screenHelp: required<HTMLElement>('screen-help'),
+  stage: required<HTMLElement>('stage'),
 };
 
-/** The collapsible body each rail header controls. */
-const sectionBodies: Record<SectionId, HTMLElement> = {
-  palette: elements.palette,
-  settings: elements.settings,
-  library: elements.libraryContainer,
-  formula: elements.formulaSearchContainer,
+/** What each mode puts on screen: the stage shows docks, screens replace it. */
+const modeSurfaces: Record<ModeId, HTMLElement | null> = {
+  view: null,
+  build: elements.dockBuild,
+  analyze: elements.dockAnalyze,
+  search: elements.screenSearch,
+  library: elements.screenLibrary,
+  settings: elements.screenSettings,
+  help: elements.screenHelp,
 };
 
 /** Transient, non-blocking messages. Failures are reported, never swallowed. */
@@ -174,29 +224,59 @@ function renderOverlay(data: OverlayData): void {
   viewer.showLabels([...overlayLabels.bondAngles, ...overlayLabels.vsepr]);
 }
 
+const stereoView = new StereoView(elements.stereoSection);
+
+/**
+ * Atom symbols of the structure currently on the stage, in the order the
+ * sidecar and viewer share. The builder's graph covers built molecules;
+ * preset/search/library loads leave that graph empty, so their symbols are
+ * read back from the conformer MOL block captured in showStructure below.
+ */
+let loadedSymbols: readonly string[] = [];
+
+function symbolAt(index: number): string | null {
+  return workspace.graph.atoms[index]?.element ?? loadedSymbols[index] ?? null;
+}
+
+function renderStereoSection(stereo: Parameters<StereoView['render']>[0]['stereo']): void {
+  stereoView.render({
+    stereo,
+    hasStructure: controller.state.analysis !== null,
+    symbolAt,
+  });
+}
+
 const controller = new MoleculeController({
-  chem: {
-    analyze: (input) => window.moleql.chem.analyze(input),
-    conformer: (input) => window.moleql.chem.conformer(input),
-    descriptors: (input) => window.moleql.chem.descriptors(input),
-    angles: (input) => window.moleql.chem.angles(input),
-    vsepr: (input) => window.moleql.chem.vsepr(input),
-    predict: (input) => window.moleql.chem.predict(input),
-  },
+  chem: chemPort(window.moleql.chem),
   identify: (smiles) => window.moleql.identify(smiles),
-  showStructure: (molblock) => viewer.loadMolBlock(molblock),
-  clearStructure: () => viewer.clear(),
+  showStructure: (molblock) => {
+    loadedSymbols = molblockSymbols(molblock);
+    return viewer.loadMolBlock(molblock);
+  },
+  clearStructure: () => {
+    loadedSymbols = [];
+    viewer.clear();
+  },
   overlayEnabled: (kind) => overlays.isOn(kind),
   renderOverlay: (data) => renderOverlay(data),
+  // The analyze dock is the stereo surface; hidden means never computed.
+  stereoEnabled: () => modes.mode === 'analyze',
+  renderStereo: (stereo) => renderStereoSection(stereo),
   metrics: {
     recordConformerSolve: () => metrics.recordConformerSolve(),
     recordStructureViewed: (key) => metrics.recordStructureViewed(key),
   },
-  renderStrip: (state: StripViewState) => strip.render(state),
+  renderStrip: (state: StripViewState) => {
+    strip.render(state);
+    // The strip re-renders whenever the structure or its identity changes,
+    // which is exactly when what the library would save changes too.
+    syncSaveable();
+  },
   renderPanel: (state: PanelViewState) => {
     elements.panel.hidden = !state.open;
     elements.panelToggle.setAttribute('aria-expanded', String(state.open));
     panel.render(state);
+    renderPinnedHud(state);
   },
   savePins: (keys) => {
     void window.moleql.prefs.set(PREF_PINS, [...keys]).catch((cause: unknown) => {
@@ -204,6 +284,41 @@ const controller = new MoleculeController({
     });
   },
 });
+
+/**
+ * The pinned heads-up display: rows the user pinned in the property panel,
+ * rendered on the stage so they survive the panel closing.
+ *
+ * Pinning is what makes the values "looked at", so pins are the one case
+ * where descriptors are requested without the panel open — the controller's
+ * per-structure latch keeps that a single request, and no pins means no
+ * request, which keeps the lazy-compute guarantee intact.
+ */
+function renderPinnedHud(state: PanelViewState): void {
+  const entries = pinnedEntries(state.descriptors, state.pinned);
+
+  if (state.pinned.length > 0 && state.descriptors === null && state.analysis) {
+    controller.requestDescriptors();
+  }
+
+  elements.pinnedHud.hidden = entries.length === 0;
+  elements.pinnedHud.innerHTML = '';
+  for (const entry of entries) {
+    const row = document.createElement('div');
+    row.className = 'pinned-hud-row';
+
+    const label = document.createElement('span');
+    label.className = 'pinned-hud-label';
+    label.textContent = entry.label;
+
+    const value = document.createElement('span');
+    value.className = 'pinned-hud-value';
+    value.textContent = entry.value;
+
+    row.append(label, value);
+    elements.pinnedHud.append(row);
+  }
+}
 
 const panel = new PropertyPanel(elements.panel, {
   onClose: () => {
@@ -226,9 +341,29 @@ const palette = new PaletteView(elements.palette, {
   onUndo: () => dispatch({ type: 'undo' }),
   onRedo: () => dispatch({ type: 'redo' }),
   onClear: () => dispatch({ type: 'clear' }),
+  onDuplicate: () => dispatch({ type: 'duplicate' }),
 });
 
+/**
+ * Offered once per visit to a read-only mode rather than on every click, so a
+ * user exploring a molecule with the mouse is told the rule once and then left
+ * alone. Reset on every mode change.
+ */
+let editHintShown = false;
+
 function dispatch(action: WorkspaceAction): void {
+  // View and Analyze share the viewport with Build, so a click on an atom is
+  // ambiguous on its own. Outside Build it means "look at this", and an edit
+  // that arrives from there is dropped rather than silently rewriting the
+  // molecule on screen.
+  if (isStructuralAction(action) && !isEditMode(modes.mode)) {
+    if (!editHintShown) {
+      editHintShown = true;
+      toast('Switch to Build mode (2) to change this molecule', 'warning');
+    }
+    return;
+  }
+
   const next = reduce(workspace, action);
   const graphChanged = next.graph !== workspace.graph;
   workspace = next;
@@ -236,7 +371,7 @@ function dispatch(action: WorkspaceAction): void {
   autoRotate.noteActivity(); // building counts as activity, per the PRD
   if (graphChanged) {
     controller.setGraph(workspace.graph);
-    libraryView.setCurrentGraph(workspace.graph);
+    syncSaveable();
   }
 }
 
@@ -276,45 +411,62 @@ viewer.onAtomDrag((fromIndex, toIndex) => {
 
 viewer.onUserInput(() => autoRotate.noteActivity());
 
-// ---------- the rail: collapsible sections and focus mode ----------
+// ---------- modes: one screen at a time, plus focus mode ----------
 
-const shell = new Shell({
+const modes = new Modes({
   read: () => null,
   write: (state) => {
-    void window.moleql.prefs.set(PREF_SHELL, { open: state.open }).catch(() => {
-      toast('could not save which panels are open', 'warning');
+    void window.moleql.prefs.set(PREF_MODE, { mode: state.mode }).catch(() => {
+      toast('could not save the current mode', 'warning');
     });
   },
 });
 
-const sectionHeaders = Array.from(
-  document.querySelectorAll<HTMLButtonElement>('.rail-header[data-section]'),
-);
+const modeTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.mode-tab[data-mode]'));
 
-function renderShell(): void {
-  for (const [id, body] of Object.entries(sectionBodies) as Array<[SectionId, HTMLElement]>) {
-    const open = shell.isOpen(id);
-    body.hidden = !open;
-    const header = sectionHeaders.find((button) => button.dataset.section === id);
-    header?.setAttribute('aria-expanded', String(open));
+function renderMode(): void {
+  const active = modes.mode;
+  const onStage = isStageMode(active);
+
+  for (const [id, surface] of Object.entries(modeSurfaces) as Array<[ModeId, HTMLElement | null]>) {
+    if (surface) surface.hidden = id !== active;
+  }
+  // The stage stays mounted in screen modes — NGL owns a WebGL context that
+  // must not be torn down — but a hidden stage costs nothing to keep.
+  elements.stage.hidden = !onStage;
+
+  for (const tab of modeTabs) {
+    if (tab.dataset.mode === active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
   }
 
-  const focused = shell.focusMode;
+  const focused = modes.focusMode;
   document.body.classList.toggle('focus-mode', focused);
   elements.focusToggle.setAttribute('aria-pressed', String(focused));
   elements.focusExit.hidden = !focused;
-  // The grid changed shape, and NGL only re-reads its canvas size on a window
+  // The stage changed shape, and NGL only re-reads its canvas size on a window
   // resize — which this is not.
-  viewer.resize();
+  if (onStage) viewer.resize();
 }
 
-for (const header of sectionHeaders) {
-  const id = header.dataset.section as SectionId | undefined;
-  if (!id || !(id in sectionBodies)) continue;
-  header.addEventListener('click', () => {
-    shell.toggle(id);
-    renderShell();
-  });
+function setMode(mode: ModeId): void {
+  modes.setMode(mode);
+  renderMode();
+  autoRotate.noteActivity();
+  editHintShown = false;
+  // Entering the analyze surface is what makes stereo "looked at". A repeat
+  // entry for the same structure is a cache hit inside the controller.
+  if (mode === 'analyze') controller.requestStereo();
+  // The library screen re-reads the store on entry so it is never stale.
+  if (mode === 'library') void libraryView.refresh();
+  // Arriving at a search screen with the cursor anywhere else wastes a click.
+  if (mode === 'search') searchView.focus();
+}
+
+for (const tab of modeTabs) {
+  const id = tab.dataset.mode as ModeId | undefined;
+  if (!id || !(id in modeSurfaces)) continue;
+  tab.addEventListener('click', () => setMode(id));
 }
 
 function setFocusMode(on: boolean): void {
@@ -323,8 +475,8 @@ function setFocusMode(on: boolean): void {
     // a full-height slide-over. Leaving it open would defeat the point.
     controller.setPanelOpen(false);
   }
-  shell.setFocusMode(on);
-  renderShell();
+  modes.setFocusMode(on);
+  renderMode();
   autoRotate.noteActivity();
   (on ? elements.focusExit : elements.focusToggle).focus();
 }
@@ -357,15 +509,33 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
+  // Digits jump between modes, in nav order.
+  if (!meta && /^[1-7]$/.test(event.key)) {
+    const target = MODE_IDS[Number(event.key) - 1];
+    if (target) {
+      event.preventDefault();
+      setMode(target);
+    }
+    return;
+  }
+
+  // `G` for gestures, alongside `F` for focus. The stage button is the
+  // discoverable path; this is the one you keep.
+  if (!meta && event.key.toLowerCase() === 'g') {
+    event.preventDefault();
+    toggleGestures();
+    return;
+  }
+
   // Focus mode: `F` to enter, and Escape to leave — checked before the panel so
   // Escape always resolves the most enclosing thing first.
   if (!meta && event.key.toLowerCase() === 'f') {
     event.preventDefault();
-    setFocusMode(!shell.focusMode);
+    setFocusMode(!modes.focusMode);
     return;
   }
   if (event.key === 'Escape') {
-    if (shell.focusMode) {
+    if (modes.focusMode) {
       event.preventDefault();
       setFocusMode(false);
       return;
@@ -374,6 +544,12 @@ document.addEventListener('keydown', (event) => {
       event.preventDefault();
       controller.setPanelOpen(false);
       elements.panelToggle.focus();
+      return;
+    }
+    // A screen mode is a place you went; Escape brings you back to the stage.
+    if (!isStageMode(modes.mode)) {
+      event.preventDefault();
+      setMode('view');
     }
   }
 });
@@ -422,56 +598,37 @@ elements.representationSelect.addEventListener('change', () => {
     .catch(() => toast('could not save representation setting', 'warning'));
 });
 
-// ---------- presets ----------
+// ---------- loading compounds ----------
 
 /**
- * An onramp, and the fixture set the PRD's identification metric is measured
- * against. Presets load by SMILES, where hydrogens are implied by the notation
- * rather than placed by the user.
+ * Loads a compound by SMILES, where hydrogens are implied by the notation
+ * rather than placed by the user. Replaces the built structure, so the builder
+ * starts clean rather than leaving a graph on screen that no longer matches
+ * the geometry.
  */
-function mountPresets(): void {
-  const group = document.createElement('div');
-  group.className = 'setting-group';
-
-  const label = document.createElement('label');
-  label.className = 'setting-label';
-  label.htmlFor = 'preset-select';
-  label.textContent = 'Load a compound';
-
-  const select = document.createElement('select');
-  select.id = 'preset-select';
-  select.className = 'preset-select';
-
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = 'Choose…';
-  select.append(placeholder);
-
-  for (const preset of PRESETS) {
-    const option = document.createElement('option');
-    option.value = preset.smiles;
-    option.textContent = preset.name;
-    if (preset.blurb) option.title = preset.blurb;
-    select.append(option);
-  }
-
-  select.addEventListener('change', () => {
-    const smiles = select.value;
-    if (!smiles) return;
-    autoRotate.noteActivity();
-    // A preset replaces the built structure, so the builder starts clean rather
-    // than leaving a graph on screen that no longer matches the geometry.
-    workspace = initialWorkspace();
-    palette.render(workspace);
-    void controller
-      .loadSmiles(smiles)
-      .then(() => viewer.autoView())
-      .catch((cause: unknown) => toast(`could not load that compound: ${String(cause)}`));
-  });
-
-  group.append(label, select);
-  elements.settings.prepend(group);
+function loadCompound(smiles: string): void {
+  autoRotate.noteActivity();
+  workspace = initialWorkspace();
+  palette.render(workspace);
+  void controller
+    .loadSmiles(smiles)
+    .then(() => viewer.autoView())
+    .catch((cause: unknown) => toast(`could not load that compound: ${String(cause)}`));
 }
+
+// ---------- welcome: the first-run onramp ----------
+
+const welcomeView = new WelcomeView(elements.welcome, PRESETS, {
+  onPreset: (smiles) => loadCompound(smiles),
+  onBuild: () => setMode('build'),
+  onLibrary: () => setMode('library'),
+  onDismiss: () => {
+    void window.moleql.prefs.set(PREF_WELCOME_DISMISSED, true).catch(() => {
+      // Failing to record the dismissal only means the screen shows again next
+      // launch; not worth interrupting the user's first minute for.
+    });
+  },
+});
 
 // ---------- library view ----------
 
@@ -483,51 +640,78 @@ const libraryView = new LibraryView(elements.libraryContainer, {
     palette.render(workspace);
     controller.setGraph(graph);
     toast('Molecule loaded from library', 'success');
-    libraryView.setCurrentGraph(workspace.graph);
+    syncSaveable();
+  },
+  onLoadSmiles: (smiles: string) => {
+    // Saved as a compound rather than as a graph: reload it the same way a
+    // preset loads, and put it where it can be seen.
+    loadCompound(smiles);
+    setMode('view');
+    toast('Molecule loaded from library', 'success');
   },
   onError: (message: string) => toast(message, 'error'),
+  onBuild: () => setMode('build'),
+  onSearch: () => setMode('search'),
 });
 
-// ---------- isomer switcher ----------
-
-// Mounts itself into the container and owns its own state from there, so
-// there is nothing for the entry point to hold on to.
-new IsomerSwitcher(elements.formulaSearchContainer, {
-  onSelect: (smiles: string) => {
-    autoRotate.noteActivity();
-    workspace = initialWorkspace();
-    palette.render(workspace);
-    void controller
-      .loadSmiles(smiles)
-      .then(() => viewer.autoView())
-      .catch((cause: unknown) => toast(`could not load that compound: ${String(cause)}`));
-  },
-  onError: (message: string) => toast(message, 'error'),
-});
-
-// ---------- metrics export button ----------
-
-function mountMetricsExport(): void {
-  const group = document.createElement('div');
-  group.className = 'setting-group';
-
-  const button = document.createElement('button');
-  button.textContent = 'Copy session metrics';
-  button.className = 'metrics-export-button';
-  button.type = 'button';
-  button.addEventListener('click', () => {
-    const snapshot = metrics.snapshot();
-    const json = JSON.stringify(snapshot, null, 2);
-    void navigator.clipboard.writeText(json).then(() => {
-      toast('Metrics copied to clipboard', 'success');
-    }).catch(() => {
-      toast('Could not copy metrics to clipboard', 'error');
-    });
+/**
+ * Tells the library what Save would store right now.
+ *
+ * A built molecule saves its graph, atom for atom. A preset or a search result
+ * has no graph behind it, so it saves the structure it was loaded from — which
+ * is the whole reason the stored format grew a SMILES field.
+ */
+function syncSaveable(): void {
+  const { analysis, identity } = controller.state;
+  const built = workspace.graph.atoms.length > 0;
+  libraryView.setCurrent({
+    graph: workspace.graph,
+    canonicalSmiles: built ? null : (analysis?.canonicalSmiles ?? null),
+    suggestedName: built ? null : (identity?.title ?? null),
   });
-
-  group.append(button);
-  elements.settings.append(group);
 }
+
+// ---------- search screen ----------
+
+const searchView = new SearchView(elements.formulaSearchContainer, PRESETS, {
+  onSelect: (smiles: string) => {
+    loadCompound(smiles);
+    // The compound loads onto the stage; a full screen would hide the result.
+    setMode('view');
+  },
+  onError: (message: string) => toast(message, 'error'),
+});
+
+// The formula tab keeps the existing isomer switcher, which owns its own state
+// from the container it is handed.
+new IsomerSwitcher(searchView.formulaPanel, {
+  onSelect: (smiles: string) => {
+    loadCompound(smiles);
+    setMode('view');
+  },
+  onError: (message: string) => toast(message, 'error'),
+  classify: async (smiles: string) => {
+    // Relative to the molecule on the stage. No structure, no comparison.
+    const current = controller.state.analysis?.canonicalSmiles;
+    if (!current) return null;
+    const result = await window.moleql.chem.stereo({ smiles, addHs: true, compareTo: current });
+    return result.ok ? result.value.relation : null;
+  },
+});
+
+// ---------- help screen ----------
+
+new HelpView(required<HTMLElement>('help-content'), {
+  onReplayTutorial: () => replayGestureTutorial(),
+  onOpenSettings: () => setMode('settings'),
+  onCopyMetrics: () => {
+    const json = JSON.stringify(metrics.snapshot(), null, 2);
+    void navigator.clipboard
+      .writeText(json)
+      .then(() => toast('Metrics copied to clipboard', 'success'))
+      .catch(() => toast('Could not copy metrics to clipboard', 'error'));
+  },
+});
 
 // ---------- idle auto-rotate ----------
 
@@ -569,52 +753,233 @@ const gestures = new GesturePipeline({
     else viewer.dolly(command.delta);
   },
   onState: (state) => {
-    const timing = `${state.fps.toFixed(0)} fps · p95 ${state.p95Ms.toFixed(1)} ms · ${state.delegate}`;
-    elements.gestureHud.textContent = state.pose
-      ? `${state.pose} · ${timing}`
-      : `${state.hands} hand${state.hands === 1 ? '' : 's'} · ${timing}`;
+    // Plain language first: the learner's questions are "does it see me?" and
+    // "what is my hand doing?". Raw telemetry rides behind a Settings toggle.
+    elements.gestureHud.dataset.state = gestureTrackingState(state);
+    const status = gestureStatusText(state);
+    elements.gestureHud.textContent = elements.gestureTelemetry.checked
+      ? `${status} · ${gestureTelemetryText(state)}`
+      : status;
+    gestureOnboarding.notePose(state.pose);
   },
   onError: (message) => toast(message, 'warning'),
 });
+
+const gestureOnboarding = new GestureOnboarding(elements.gestureOnboarding, {
+  onFinish: () => {
+    void window.moleql.prefs.set(PREF_GESTURE_ONBOARDED, true).catch(() => {
+      // Worst case the tutorial offers itself again next session.
+    });
+  },
+});
+
+/** Set from preferences at boot; first camera start opens the tutorial. */
+let gestureOnboarded = false;
+
+/**
+ * The single source of truth for whether hand tracking is running.
+ *
+ * There are now three ways in — the stage button, the `G` key, and the Settings
+ * checkbox — and they must not be able to disagree. Every one of them routes
+ * through `setGestures` below, and every control re-renders from this.
+ */
+let gestureState: GestureToggleState = 'off';
+/** Why the camera refused, kept on the control that failed rather than in a toast. */
+let gestureReason: string | null = null;
+
+function renderGestureControls(): void {
+  const view = gestureToggleView(gestureState, gestureReason);
+  elements.gestureToggleLabel.textContent = view.label;
+  elements.gestureToggle.setAttribute('aria-pressed', String(view.ariaPressed));
+  elements.gestureToggle.disabled = view.disabled;
+  elements.gestureToggle.title = view.title;
+  elements.gestureToggle.setAttribute('aria-label', view.title);
+
+  elements.gestureEnabled.checked = gestureState === 'on';
+  elements.gestureEnabled.disabled = gestureState === 'starting';
+  elements.gestureStatus.textContent = gestureStatusLine();
+}
+
+function gestureStatusLine(): string {
+  switch (gestureState) {
+    case 'starting':
+      return 'Starting the camera…';
+    case 'on':
+      return 'Camera running. Video never leaves this machine.';
+    case 'unavailable':
+      return gestureReason ?? 'Hand tracking could not start.';
+    default:
+      return 'Off. The camera is not in use.';
+  }
+}
 
 /**
  * Gestures are opt-in per session and never persisted: starting a camera on
  * launch because of a saved preference is a surprise, and the app is fully
  * usable with the camera denied or absent.
  */
-elements.gestureEnabled.addEventListener('change', () => {
-  if (!elements.gestureEnabled.checked) {
+function setGestures(on: boolean): void {
+  // A second command while the camera is coming up would stop the camera that
+  // is still starting.
+  if (gestureState === 'starting') return;
+
+  if (!on) {
     gestures.stop();
+    gestureState = 'off';
+    gestureReason = null;
     elements.cameraPreview.hidden = true;
     elements.gestureHud.hidden = true;
     elements.gestureHud.textContent = '';
+    gestureOnboarding.hide();
+    renderGestureControls();
     return;
   }
+
+  gestureState = 'starting';
+  renderGestureControls();
+
   void gestures.start().then((result) => {
     if (!result.ok) {
-      // Camera denied, no device, or a missing model: report it and stay usable.
-      elements.gestureEnabled.checked = false;
+      // Camera denied, no device, or a missing model: report it and stay
+      // usable. The button keeps working, because permission can be granted a
+      // moment later.
+      gestureState = 'unavailable';
+      gestureReason = result.error;
       elements.cameraPreview.hidden = true;
       elements.gestureHud.hidden = true;
       toast(result.error, 'warning');
+      renderGestureControls();
       return;
     }
+    gestureState = 'on';
+    gestureReason = null;
     // Only shown once the camera is actually running: a preview pane holding a
     // black rectangle while permission is pending reads as a crash.
     elements.cameraPreview.hidden = false;
     elements.gestureHud.hidden = false;
+    renderGestureControls();
+    // First time with a live camera: teach the vocabulary, one gesture at a
+    // time, against the real tracker. Always skippable, offered once.
+    if (!gestureOnboarded) {
+      gestureOnboarded = true;
+      gestureOnboarding.start();
+    }
+  }).catch((cause: unknown) => {
+    // `start` is contracted to resolve to a Result, but a throw on the way
+    // there would strand the state on 'starting' — which now disables the
+    // button, the checkbox, and the shortcut all at once. A rejection has to
+    // land somewhere that lets the user try again.
+    gestureState = 'unavailable';
+    gestureReason = cause instanceof Error ? cause.message : String(cause);
+    elements.cameraPreview.hidden = true;
+    elements.gestureHud.hidden = true;
+    toast(`hand tracking could not start: ${gestureReason}`, 'warning');
+    renderGestureControls();
   });
+}
+
+function toggleGestures(): void {
+  const next = nextGestureToggleState(gestureState);
+  if (next === gestureState) return;
+  setGestures(next === 'starting');
+}
+
+/** Turns gestures on if needed, then runs the tutorial against a live camera. */
+function replayGestureTutorial(): void {
+  if (gestureState === 'on') {
+    gestureOnboarding.start();
+    return;
+  }
+  // Clearing the flag is what makes the successful start open the tutorial.
+  gestureOnboarded = false;
+  setGestures(true);
+}
+
+elements.gestureToggle.addEventListener('click', () => toggleGestures());
+elements.gestureEnabled.addEventListener('change', () => {
+  setGestures(elements.gestureEnabled.checked);
 });
+elements.gestureReplayTutorial.addEventListener('click', () => replayGestureTutorial());
+
+elements.gestureTelemetry.addEventListener('change', () => {
+  void window.moleql.prefs
+    .set(PREF_GESTURE_TELEMETRY, elements.gestureTelemetry.checked)
+    .catch(() => toast('could not save the telemetry setting', 'warning'));
+});
+
+// ---------- settings: data and privacy ----------
+
+elements.welcomeReplay.addEventListener('click', () => {
+  void window.moleql.prefs
+    .set(PREF_WELCOME_DISMISSED, false)
+    .catch(() => toast('could not reset the welcome screen', 'warning'));
+  welcomeView.show();
+  setMode('view');
+});
+
+/**
+ * Two-step, like the library's delete: the first click arms, the second
+ * clears. Settings are small but they are the user's, and a stray click should
+ * not be able to discard them.
+ */
+elements.settingsReset.addEventListener('click', () => {
+  if (elements.settingsReset.dataset.armed !== 'true') {
+    elements.settingsReset.dataset.armed = 'true';
+    elements.settingsReset.textContent = 'Confirm reset';
+    return;
+  }
+  elements.settingsReset.dataset.armed = 'false';
+  elements.settingsReset.textContent = 'Reset all settings';
+
+  void window.moleql.prefs
+    .clear()
+    .then(() => {
+      // Saved molecules are a separate store and are deliberately untouched.
+      toast('Settings reset. Saved molecules were left alone.', 'success');
+      applyDefaults();
+    })
+    .catch((cause: unknown) => toast(`could not reset settings: ${String(cause)}`, 'error'));
+});
+
+elements.settingsReset.addEventListener('blur', () => {
+  elements.settingsReset.dataset.armed = 'false';
+  elements.settingsReset.textContent = 'Reset all settings';
+});
+
+/**
+ * Puts the controls back where a fresh install would have them, so a reset is
+ * visible immediately rather than only after a restart.
+ */
+function applyDefaults(): void {
+  elements.autoRotateEnabled.checked = false;
+  elements.autoRotateSpeed.value = String(DEFAULT_SPEED_DEG_PER_SEC);
+  syncAutoRotate();
+
+  elements.gestureTelemetry.checked = false;
+  for (const kind of ['bondAngles', 'vsepr', 'lonePairs'] as const) {
+    if (overlays.isOn(kind)) overlays.toggle(kind);
+    controller.overlayChanged(kind);
+  }
+  elements.overlayBondAngles.checked = false;
+  elements.overlayVsepr.checked = false;
+  elements.overlayLonePairs.checked = false;
+
+  const representation = toRepresentation(undefined);
+  elements.representationSelect.value = representation;
+  viewer.setRepresentation(representation);
+
+  controller.hydratePins([]);
+}
 
 // ---------- boot ----------
 
-async function restorePreferences(): Promise<void> {
+async function restorePreferences(): Promise<Record<string, unknown>> {
   let saved: Record<string, unknown>;
   try {
     saved = await window.moleql.prefs.getAll();
   } catch (cause) {
     toast(`could not read saved settings: ${String(cause)}`, 'warning');
-    return;
+    return {};
   }
 
   const pins = saved[PREF_PINS];
@@ -649,31 +1014,38 @@ async function restorePreferences(): Promise<void> {
     controller.overlayChanged('lonePairs');
   }
 
+  if (saved[PREF_GESTURE_TELEMETRY] === true) {
+    elements.gestureTelemetry.checked = true;
+  }
+  gestureOnboarded = saved[PREF_GESTURE_ONBOARDED] === true;
+
   // Restore representation
   const representation = saved[PREF_REPRESENTATION];
   const mode = toRepresentation(representation);
   elements.representationSelect.value = mode;
   viewer.setRepresentation(mode);
 
-  // Restore which rail sections are open. Focus mode is deliberately not
-  // restored — see Shell.setFocusMode.
-  const shellState = saved[PREF_SHELL];
-  if (shellState && typeof shellState === 'object') {
-    shell.hydrate(shellState as Partial<ShellState>);
+  // Restore the last mode. Focus mode is deliberately not restored — see
+  // Modes.setFocusMode.
+  const modeState = saved[PREF_MODE];
+  if (modeState && typeof modeState === 'object') {
+    modes.hydrate(modeState as Partial<ModeState>);
   }
-  renderShell();
+  renderMode();
+  return saved;
 }
 
 async function boot(): Promise<void> {
   elements.cameraPreview.hidden = true;
   elements.gestureHud.hidden = true;
-  renderShell();
-  mountPresets();
-  mountMetricsExport();
+  renderMode();
   palette.render(workspace);
+  renderStereoSection(undefined);
   strip.render({ formula: null, name: null, valence: null });
-  libraryView.setCurrentGraph(workspace.graph);
-  await restorePreferences();
+  renderGestureControls();
+  syncSaveable();
+  const saved = await restorePreferences();
+  if (shouldShowWelcome(saved)) welcomeView.show();
 
   const info = await window.moleql.chem.info();
   if (!info.ok) {

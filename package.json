@@ -28,6 +28,8 @@
     "test:live": "vitest run --config vitest.live.config.mts",
     "test:py": "sidecar/.venv/bin/python -m pytest sidecar -q",
     "setup:py": "node scripts/setup-sidecar.mjs",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "package": "npm run build && npm run build:sidecar && electron-builder --mac",
     "fetch:model": "node scripts/fetch-model.mjs",
     "copy:wasm": "node scripts/copy-mediapipe-wasm.mjs",
     "postinstall": "node scripts/fetch-model.mjs && node scripts/copy-mediapipe-wasm.mjs"
@@ -37,6 +39,7 @@
     "@types/three": "^0.158.3",
     "@vitest/coverage-v8": "^3.2.7",
     "electron": "^43.2.0",
+    "electron-builder": "^25.1.8",
     "jsdom": "^30.0.1",
     "typescript": "^5.9.3",
     "vite": "^8.2.0",
@@ -45,5 +48,37 @@
   "dependencies": {
     "@mediapipe/tasks-vision": "^0.10.35",
     "ngl": "^2.4.0"
+  },
+  "build": {
+    "appId": "com.mattmodecode.moleql",
+    "productName": "MoleQL",
+    "copyright": "MIT licensed",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": ["dist/**/*", "dist-electron/**/*", "package.json"],
+    "extraResources": [
+      {
+        "from": "dist-sidecar",
+        "to": "sidecar",
+        "filter": ["**/*", "!**/__pycache__/**", "!**/*.pyc"]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.education",
+      "target": [
+        { "target": "dmg", "arch": ["arm64"] },
+        { "target": "zip", "arch": ["arm64"] }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "MoleQL-${version}-macOS-${arch}.${ext}",
+      "extendInfo": {
+        "NSCameraUsageDescription": "MoleQL uses the camera for on-device hand tracking. Frames are processed locally and never leave your machine."
+      }
+    },
+    "dmg": {
+      "title": "MoleQL ${version}"
+    }
   }
 }

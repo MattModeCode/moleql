@@ -12,11 +12,19 @@
  */
 
 import { parseFormula } from '../formula/parse';
-import type { FormulaHit, FormulaResults } from '../shared/protocol';
+import type { FormulaHit, FormulaResults, IsomerRelation } from '../shared/protocol';
+import { relationLabel } from './relation-label';
 
 interface IsomerSwitcherHandlers {
   onSelect: (smiles: string) => void;
   onError: (message: string) => void;
+  /**
+   * How a hit relates to the molecule on the stage (identical, constitutional,
+   * enantiomer…). Optional: without it the list renders as before. Resolves to
+   * null when there is no current structure or the comparison fails — a row
+   * without a badge, never a wrong badge.
+   */
+  classify?: (smiles: string) => Promise<IsomerRelation | null>;
 }
 
 export class IsomerSwitcher {
@@ -216,6 +224,22 @@ export class IsomerSwitcher {
     metaEl.textContent = parts.join(' · ');
 
     button.append(titleEl, metaEl);
+
+    // Classification arrives asynchronously per row; the list never waits on
+    // it, and a failed comparison simply leaves the row unbadged.
+    if (this.handlers.classify && hit.canonicalSmiles) {
+      const searchId = this.currentSearchId;
+      void this.handlers.classify(hit.canonicalSmiles).then((relation) => {
+        if (searchId !== this.currentSearchId) return; // Stale search
+        const label = relationLabel(relation);
+        if (!label) return;
+        const badge = document.createElement('div');
+        badge.className = 'formula-hit-relation';
+        badge.dataset.relation = relation ?? '';
+        badge.textContent = label;
+        button.append(badge);
+      });
+    }
 
     button.addEventListener('click', () => {
       if (hit.canonicalSmiles) {

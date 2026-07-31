@@ -7,6 +7,7 @@ import type {
   Conformer,
   ComputedDescriptors,
   FormulaResults,
+  NameResults,
   Identity,
   LibraryEntry,
   Predictions,
@@ -50,12 +51,19 @@ const api: MoleQLApi = {
   async searchFormula(formula: string, cap: number): Promise<Result<FormulaResults>> {
     return ipcRenderer.invoke('searchFormula', formula, cap);
   },
+  async searchName(name: string, cap: number): Promise<Result<NameResults>> {
+    return ipcRenderer.invoke('searchName', name, cap);
+  },
   library: {
     async list(): Promise<Result<readonly LibraryEntry[]>> {
       return ipcRenderer.invoke('library:list');
     },
-    async save(name: string, graph: StoredGraph): Promise<Result<void>> {
-      return ipcRenderer.invoke('library:save', name, graph);
+    async save(
+      name: string,
+      graph: StoredGraph,
+      canonicalSmiles?: string | null,
+    ): Promise<Result<void>> {
+      return ipcRenderer.invoke('library:save', name, graph, canonicalSmiles ?? null);
     },
     async load(name: string): Promise<Result<SavedMolecule>> {
       return ipcRenderer.invoke('library:load', name);
@@ -70,6 +78,9 @@ const api: MoleQLApi = {
     },
     async set(key: string, value: unknown): Promise<void> {
       return ipcRenderer.invoke('prefs:set', key, value);
+    },
+    async clear(): Promise<void> {
+      return ipcRenderer.invoke('prefs:clear');
     },
   },
 };

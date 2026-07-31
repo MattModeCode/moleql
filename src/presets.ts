@@ -59,13 +59,8 @@ export const PRESETS: readonly Preset[] = [
     blurb: 'Sulfur in seesaw geometry; VSEPR on display.',
   },
   {
-    name: 'Chlorine Trifluoride',
-    smiles: 'ClF(F)F',
-    blurb: 'Chlorine with three fluorines in T-shaped geometry.',
-  },
-  {
     name: 'Xenon Tetrafluoride',
-    smiles: 'FXe(F)(F)F',
+    smiles: 'F[Xe](F)(F)F',
     blurb: 'Xenon in square planar geometry.',
   },
   {
@@ -101,8 +96,8 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Ferrocene',
-    smiles: '[Fe]',
-    blurb: 'Transition metal sandwich complex. VSEPR does not apply.',
+    smiles: 'C1=C[CH]C=C1.C1=C[CH]C=C1.[Fe]',
+    blurb: 'Iron sandwiched between two cyclopentadienyl rings. VSEPR does not apply.',
   },
   // Common organics and biochemicals
   {
@@ -147,8 +142,8 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Glucose',
-    smiles: 'C(C1C(C(C(O1)O)O)O)O',
-    blurb: 'A hexose sugar. Six carbons in a ring with hydroxyl groups.',
+    smiles: 'C([C@@H]1[C@H]([C@@H]([C@H](C(O1)O)O)O)O)O',
+    blurb: 'A hexose sugar: five carbons and an oxygen in the ring, one carbon outside.',
   },
   {
     name: 'Caffeine',
@@ -172,7 +167,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Benzoic Acid',
-    smiles: 'C(=O)Oc1ccccc1',
+    smiles: 'C1=CC=C(C=C1)C(=O)O',
     blurb: 'Aromatic carboxylic acid.',
   },
   {
@@ -237,52 +232,52 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Adrenaline',
-    smiles: 'CC(N)c1ccc(O)c(O)c1',
-    blurb: 'Stress hormone; also called epinephrine.',
+    smiles: 'CNC[C@@H](C1=CC(=C(C=C1)O)O)O',
+    blurb: 'Epinephrine. A catecholamine hormone, and the fight-or-flight signal.',
   },
   {
     name: 'Vanillin',
-    smiles: 'COc1ccc(C=O)c(O)c1',
+    smiles: 'COC1=C(C=CC(=C1)C=O)O',
     blurb: 'The compound that gives vanilla its flavor.',
   },
   {
     name: 'Capsaicin',
-    smiles: 'COc1ccc(CC(=O)NCCCCCC(C)C)c(O)c1',
+    smiles: 'CC(C)/C=C/CCCCC(=O)NCC1=CC(=C(C=C1)O)OC',
     blurb: 'The compound that makes peppers hot.',
   },
   {
     name: 'Cholesterol',
-    smiles: 'CC(C)CCCC(C)C1CCC2C1(CCCC2=CC=C3CC(CCC3=C)O)C',
+    smiles: 'C[C@H](CCCC(C)C)[C@H]1CC[C@@H]2[C@@]1(CC[C@H]3[C@H]2CC=C4[C@@]3(CC[C@@H](C4)O)C)C',
     blurb: 'Steroid lipid found in all animal cells.',
   },
   {
     name: 'Testosterone',
-    smiles: 'CC(=O)[C@H]1CCC2=CC(=O)CCC2=C3[C@H]1CCC4=C3CC=C4C',
+    smiles: 'C[C@]12CC[C@H]3[C@H]([C@@H]1CC[C@@H]2O)CCC4=CC(=O)CC[C@]34C',
     blurb: 'Primary male sex hormone.',
   },
   {
     name: 'Ascorbic Acid',
-    smiles: 'O=C1O[C@H](C[C@@H](O)C1O)C(=O)O',
+    smiles: 'C([C@@H]([C@@H]1C(=C(C(=O)O1)O)O)O)O',
     blurb: 'Vitamin C. Antioxidant and essential nutrient.',
   },
   {
     name: 'Penicillin G',
-    smiles: 'CC(C)(C)[C@H]1[C@@H]2N1C(=O)[C@H](N2C(=O)Cc1ccccc1)C(=O)O',
-    blurb: 'Antibiotic from mould. First of its class.',
+    smiles: 'CC1([C@@H](N2[C@H](S1)[C@@H](C2=O)NC(=O)CC3=CC=CC=C3)C(=O)O)C',
+    blurb: 'Beta-lactam antibiotic. The strained four-membered ring is the warhead.',
   },
   {
     name: 'Glucose-6-phosphate',
-    smiles: 'C(C1C(C(C(O1)OP(=O)(O)O)O)O)O',
+    smiles: 'C([C@H]([C@H]([C@@H]([C@H](C=O)O)O)O)O)OP(=O)(O)O',
     blurb: 'Glycolysis intermediate.',
   },
   {
     name: 'Adenine',
-    smiles: 'Nc1ncnc2c1ncn2',
+    smiles: 'Nc1ncnc2[nH]cnc12',
     blurb: 'Purine base found in DNA and RNA.',
   },
   {
     name: 'Guanine',
-    smiles: 'O=c1[nH]c2nc[nH]c2[nH]1',
+    smiles: 'Nc1nc2[nH]cnc2c(=O)[nH]1',
     blurb: 'Purine base found in DNA and RNA.',
   },
   {
@@ -332,7 +327,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Methionine',
-    smiles: 'CSCC(N)C(=O)O',
+    smiles: 'CSCC[C@@H](C(=O)O)N',
     blurb: 'Sulfur-containing amino acid.',
   },
   {
@@ -387,32 +382,32 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Sucrose',
-    smiles: 'C(C1C(C(C(O1)OC2C(C(C(O2)CO)O)O)O)O)O',
+    smiles: 'C([C@@H]1[C@H]([C@@H]([C@H]([C@H](O1)O[C@]2([C@H]([C@@H]([C@H](O2)CO)O)O)CO)O)O)O)O',
     blurb: 'Table sugar. Disaccharide of glucose and fructose.',
   },
   {
     name: 'Lactose',
-    smiles: 'C(C1C(C(C(O1)OC2C(C(CO)O)OC(C2O)O)O)O)O',
+    smiles: 'C([C@@H]1[C@@H]([C@@H]([C@H]([C@@H](O1)O[C@@H]2[C@H](O[C@H]([C@@H]([C@H]2O)O)O)CO)O)O)O)O',
     blurb: 'Milk sugar. Disaccharide.',
   },
   {
     name: 'Fructose',
-    smiles: 'C(C1C(C(C(O1)(CO)O)O)O)O',
+    smiles: 'C1[C@H]([C@H]([C@@H](C(O1)(CO)O)O)O)O',
     blurb: 'Fruit sugar. Monosaccharide.',
   },
   {
     name: 'Galactose',
-    smiles: 'C1=C(C(C(O1)O)(O)CO)O',
+    smiles: 'C([C@@H]1[C@@H]([C@@H]([C@H](C(O1)O)O)O)O)O',
     blurb: 'Monosaccharide. Component of lactose.',
   },
   {
     name: 'Ribose',
-    smiles: 'C(C1C(C(C1O)O)O)O',
+    smiles: 'C1[C@H]([C@H]([C@H](C(O1)O)O)O)O',
     blurb: 'Five-carbon sugar. Component of RNA.',
   },
   {
     name: 'Deoxyribose',
-    smiles: 'C(C1C(C(C1O)O)C)O',
+    smiles: 'C1[C@@H]([C@H](OC1O)CO)O',
     blurb: 'Five-carbon sugar. Component of DNA.',
   },
   {
@@ -457,7 +452,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     name: 'Ether',
-    smiles: 'CCO',
+    smiles: 'CCOCC',
     blurb: 'Diethyl ether. Common solvent and anesthetic.',
   },
   {
@@ -481,18 +476,13 @@ export const PRESETS: readonly Preset[] = [
     blurb: 'Four-carbon carboxylic acid. Rancid butter odour.',
   },
   {
-    name: 'Ammonia',
-    smiles: 'N',
-    blurb: 'Nitrogen with three hydrogens. Trigonal pyramidal.',
-  },
-  {
     name: 'Nitric Acid',
     smiles: 'N(=O)(=O)O',
     blurb: 'Strong oxidising acid.',
   },
   {
     name: 'Nitrous Oxide',
-    smiles: 'N=NO',
+    smiles: '[N-]=[N+]=O',
     blurb: 'Laughing gas. Anaesthetic.',
   },
   {
